@@ -327,6 +327,185 @@ model: \"example-model\"
       (should (<= (+ 14 (apply #'+ (agent-shell-dashboard--session-column-widths
                                    (list (current-buffer))))) 80)))))
 
+(ert-deftest agent-shell-dashboard-test-resume-recent ()
+  (with-temp-buffer
+    (let ((target (current-buffer)) expected-no-focus)
+      (cl-letf (((symbol-function 'agent-shell--auto-preferred-config) (lambda () 'test-config))
+                ((symbol-function 'agent-shell--start)
+                 (lambda (&rest args)
+                   (should (equal (plist-get args :session-id) "yaml-session"))
+                   (should (eq (plist-get args :config) 'test-config))
+                   (should (plist-get args :new-session))
+                   (should (equal (plist-get args :cwd) "/tmp/project/"))
+                   (should (eq (plist-get args :no-focus) expected-no-focus))
+                   (should (equal default-directory "/tmp/project/"))
+                   target)))
+        (should (eq (agent-shell-dashboard--resume-recent-default
+                     '(:id "yaml-session" :cwd "/tmp/project/")) target))
+        (setq expected-no-focus t)
+        (should (eq (agent-shell-dashboard--resume-recent-default
+                     '(:id "yaml-session" :cwd "/tmp/project/") t) target))
+        (should-error (agent-shell-dashboard--resume-recent-default '(:id "yaml-session"))
+                      :type 'user-error)))))
+
+(ert-deftest agent-shell-dashboard-test-resume-cwd-core ()
+  (let* ((root (make-temp-file "agent-shell-dashboard-test-" t))
+         (target (expand-file-name "target/" root))
+         (other (expand-file-name "other/" root))
+         (agent-shell-cwd-function (lambda () other))
+         (config '((:shell-prompt . "Test> ") (:shell-prompt-regexp . "Test> ")
+                   (:buffer-name . "Test") (:mode-line-name . "Test")))
+         actual-cwd)
+    (unwind-protect
+        (progn
+          (make-directory target t)
+          (make-directory other t)
+          (cl-letf (((symbol-function 'agent-shell--auto-preferred-config) (lambda () config))
+                    ((symbol-function 'shell-maker-start-v2)
+                     (lambda (&rest _args)
+                       (setq actual-cwd default-directory)
+                       ;; Stop at the process creation boundary, after real cwd selection.
+                       (throw 'started t))))
+            (should (catch 'started
+                      (agent-shell-dashboard--resume-recent-default
+                       (list :id "resume-cwd" :cwd target)))))
+          (should (equal actual-cwd target)))
+      (delete-directory root t))))
+
+(ert-deftest agent-shell-dashboard-test-other-window-live ()
+  (let ((dashboard (generate-new-buffer " *dashboard-open-test*"))
+        (target (generate-new-buffer " *dashboard-target-test*"))
+        (spare (generate-new-buffer " *dashboard-spare-test*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer dashboard
+            (agent-shell-dashboard-mode)
+            (let ((inhibit-read-only t))
+              (insert (propertize "Session\n" 'agent-shell-dashboard-buffer target)))
+            (goto-char (point-min))
+            (let ((display-buffer-overriding-action '((display-buffer-same-window))) called)
+              (cl-letf (((symbol-function 'pop-to-buffer)
+                         (lambda (buffer &rest _args)
+                           (setq called t)
+                           (should (eq buffer target))
+                           (should (equal display-buffer-overriding-action
+                                          '((display-buffer-same-window)))))))
+                (call-interactively (key-binding (kbd "RET")))
+                (should called))))
+          (dolist (key '("o" "C-o"))
+            (dolist (case '(single spare visible))
+              (save-window-excursion
+                (delete-other-windows)
+                (switch-to-buffer dashboard)
+                (goto-char (+ (point-min) 2))
+                (when (memq case '(spare visible))
+                  (set-window-buffer (split-window-right) (if (eq case 'visible) target spare)))
+                (let ((origin (selected-window)) (pos (point)))
+                  (dotimes (_ 2)
+                    (select-window origin)
+                    (call-interactively (key-binding (kbd key)))
+                    (should (eq (window-buffer origin) dashboard))
+                    (should (= (window-point origin) pos))
+                    (should (= (length (window-list)) 2))
+                    (should (not (eq (get-buffer-window target) origin)))
+                    (should (eq (selected-window)
+                                (if (equal key "C-o") origin (get-buffer-window target))))))))))
+      (kill-buffer dashboard)
+      (kill-buffer target)
+      (kill-buffer spare))))
+
+(ert-deftest agent-shell-dashboard-test-other-window-recent ()
+  (let ((dashboard (generate-new-buffer " *dashboard-resume-test*"))
+        (target (generate-new-buffer " *dashboard-restored-test*"))
+        (agent-shell-dashboard-resume-recent-function #'agent-shell-dashboard--resume-recent-default)
+        deferred no-focus)
+    (unwind-protect
+        (progn
+          (with-current-buffer dashboard
+            (agent-shell-dashboard-mode)
+            (let ((inhibit-read-only t))
+              (insert (propertize "Recent\n" 'agent-shell-dashboard-session
+                                  '(:id "recent" :cwd "/tmp/")))))
+          (cl-letf (((symbol-function 'agent-shell--auto-preferred-config) (lambda () 'test-config))
+                    ((symbol-function 'agent-shell--start)
+                     (lambda (&rest args)
+                       (should (equal (plist-get args :session-id) "recent"))
+                       (setq no-focus (plist-get args :no-focus))
+                       ;; Model the core's prompt strategy: display later only
+                       ;; when no-focus was not requested. Use its real wrapper.
+                       (unless no-focus
+                         (setq deferred (agent-shell--preserving-display-override
+                                         (lambda () (agent-shell--display-buffer target)))))
+                       target)))
+            (dolist (key '("o" "C-o"))
+              (save-window-excursion
+                (delete-other-windows)
+                (switch-to-buffer dashboard)
+                (goto-char (point-min))
+                (setq deferred nil no-focus nil)
+                (let ((origin (selected-window)))
+                  (call-interactively (key-binding (kbd key)))
+                  (if (equal key "o")
+                      (progn
+                        (should-not no-focus)
+                        (should deferred)
+                        ;; The user can select another window while restoration
+                        ;; is pending. Keep the original dashboard window intact.
+                        (let ((other (split-window-right)))
+                          (set-window-buffer other (get-buffer "*scratch*"))
+                          (select-window other))
+                        (funcall deferred)
+                        (should (eq (selected-window) (get-buffer-window target))))
+                    (should no-focus)
+                    (should-not deferred)
+                    (should (eq (selected-window) origin)))
+                  (should (eq (window-buffer origin) dashboard))
+                  (should (get-buffer-window target))
+                  (should (= (length (window-list)) 2)))))))
+      (kill-buffer dashboard)
+      (kill-buffer target))))
+
+(ert-deftest agent-shell-dashboard-test-other-window-errors ()
+  (let ((dashboard (generate-new-buffer " *dashboard-errors-test*"))
+        (dead (generate-new-buffer " *dashboard-dead-test*"))
+        (live (generate-new-buffer " *dashboard-live-test*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer dashboard)
+          (agent-shell-dashboard-mode)
+          (kill-buffer dead)
+          (let ((inhibit-read-only t))
+            (dolist (content (list "Header\n"
+                                  (propertize "Dead session\n" 'agent-shell-dashboard-buffer dead)))
+              (erase-buffer)
+              (insert content)
+              (goto-char (point-min))
+              (dolist (key '("o" "C-o"))
+                (should-error (call-interactively (key-binding (kbd key))) :type 'user-error)
+                (should (eq (window-buffer (selected-window)) dashboard))
+                (should (= (length (window-list)) 1))))
+            (erase-buffer)
+            (insert (propertize "Live\n" 'agent-shell-dashboard-buffer live))
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'display-buffer-reuse-window) (lambda (&rest _) nil))
+                      ((symbol-function 'display-buffer-use-some-window) (lambda (&rest _) nil))
+                      ((symbol-function 'display-buffer-pop-up-window) (lambda (&rest _) nil)))
+              (dolist (key '("o" "C-o"))
+                (should-error (call-interactively (key-binding (kbd key))) :type 'user-error)
+                (should (eq (window-buffer (selected-window)) dashboard))))
+            (erase-buffer)
+            (insert (propertize "Recent\n" 'agent-shell-dashboard-session '(:id "recent")))
+            (goto-char (point-min))
+            (let ((agent-shell-dashboard-resume-recent-function
+                   (lambda (_session &optional no-focus) (should no-focus) nil)))
+              (should-error (call-interactively (key-binding (kbd "C-o"))) :type 'user-error)
+              (should (eq (window-buffer (selected-window)) dashboard))
+              (should (= (length (window-list)) 1)))))
+      (kill-buffer dashboard)
+      (kill-buffer live)
+      (when (buffer-live-p dead) (kill-buffer dead)))))
+
 (ert-deftest agent-shell-dashboard-test-model-columns ()
   (with-temp-buffer
     (let ((state '(:usage ((:context-used . 236000) (:context-size . 451000))))

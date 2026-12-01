@@ -116,7 +116,8 @@ Then `doom sync` and restart. Bind it if you like: `(map! :leader "d" #'agent-sh
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
-| `RET` / `o` | Open (live) / reopen (recent) session | `R` | Reopen a previous session |
+| `RET` | Open (live) / reopen (recent) session | `R` | Reopen a previous session |
+| `o` | Open / reopen in another window and select it | `C-o` | Preview in another window; keep dashboard focus |
 | `n` / `p` (also `TAB` / `S-TAB`) | Next / prev session row | `f` | Fork session at point |
 | `c` | New session | `m` | Set model at point |
 | `w` | New worktree session | `r` | Rename session at point |
@@ -126,6 +127,13 @@ Then `doom sync` and restart. Bind it if you like: `(map! :leader "d" #'agent-sh
 
 Every action delegates to a configurable `agent-shell-dashboard-*-function`, so
 you can wire keys to your own commands without editing the package.
+
+`o` and `C-o` reuse a window already showing the session, otherwise another
+available window, splitting only when needed. `RET` keeps the existing display
+policy. For Recent sessions, `C-o` restores without a deferred focus change.
+Custom `agent-shell-dashboard-resume-recent-function` implementations must
+accept an optional no-focus argument and return a live buffer without selecting
+it when that argument is non-nil.
 
 Move between session rows with `n` / `p` (or `TAB` / `S-TAB`), skipping headings,
 excerpts, and the Quick actions menu. At the first or last row, point stays
@@ -137,7 +145,8 @@ highlight alone).
 
 ## Dependencies
 
-Requires **Emacs 29.1+**. External dependency: **`agent-shell`**.
+Requires **Emacs 29.1+** and **`agent-shell` 0.88.2+**. The latter provides the
+explicit cwd startup API used to restore a session in its recorded directory.
 Pixel fitting includes buffer-local face remappings on Emacs 31+.
 Built-in `project.el` supplies the known project catalogue.
 Optional, auto-detected: `modus-themes`
@@ -147,8 +156,8 @@ refreshes on demand (`g`), on an idle timer, and (debounced) on agent activity.
 
 ## Tests
 
-Run the regression tests with `agent-shell` installed in your Emacs
-package directory:
+With `agent-shell` installed in your Emacs package directory, run the
+transcript parsing, recent-session discovery, display, and resume tests with:
 
 ```sh
 emacs --batch -Q \

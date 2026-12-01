@@ -6,7 +6,7 @@
 ;; Maintainer: Wanderson Ferreira
 ;; URL: https://github.com/wandersoncferreira/agent-shell-dashboard
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (agent-shell "0.1"))
+;; Package-Requires: ((emacs "29.1") (agent-shell "0.88.2"))
 ;; Keywords: convenience, tools
 
 ;; This file is not part of GNU Emacs.
@@ -142,9 +142,11 @@ then the working-directory name."
   #'agent-shell-dashboard--resume-recent-default
   "Function invoked to reopen a recent session chosen with RET.
 Called with one argument: the session plist (see
-`agent-shell-dashboard-recent-sessions-function').  The default binds
-`default-directory' to the session's `:cwd' and calls the core
-`agent-shell-resume-session' with its `:id'."
+`agent-shell-dashboard-recent-sessions-function').  Preview with C-o passes
+a second argument NO-FOCUS: the function must then return the restored
+buffer without selecting it, including in deferred callbacks.
+The default binds `default-directory' to the session's `:cwd' and starts
+a shell that resumes its `:id', honoring NO-FOCUS."
   :type 'function)
 
 (defcustom agent-shell-dashboard-excerpt-width 90
@@ -1149,14 +1151,24 @@ Newest first, excluding sessions that are already open, capped at
             (when (>= (length out) n) (throw 'done nil))))))
     (nreverse out)))
 
-(defun agent-shell-dashboard--resume-recent-default (session)
+(defun agent-shell-dashboard--resume-recent-default (session &optional no-focus)
   "Reopen SESSION by resuming its id in its working directory.
-Binds `default-directory' to SESSION's `:cwd' and calls the core
-`agent-shell-resume-session'."
-  (let ((default-directory (or (plist-get session :cwd) default-directory))
+Binds `default-directory' to SESSION's `:cwd' and calls the core startup
+function.  NO-FOCUS suppresses immediate and deferred selection, allowing
+the dashboard to display the restored buffer itself."
+  (let ((default-directory (plist-get session :cwd))
         (id (plist-get session :id)))
-    (unless id (user-error "Session has no id to resume"))
-    (agent-shell-resume-session id)))
+    (unless (and (stringp id) (not (string-empty-p (string-trim id))))
+      (user-error "Session has no id to resume"))
+    (unless (and (stringp default-directory) (file-name-absolute-p default-directory))
+      (user-error "Session has no absolute working directory"))
+    ;; The public resume command has no no-focus argument; previews must
+    ;; suppress the core's deferred display as well as its immediate display.
+    (agent-shell--start
+     :config (or (agent-shell--auto-preferred-config)
+                 (agent-shell-select-config :prompt "Resume with agent: ")
+                 (error "No agent config found"))
+     :session-id id :new-session t :no-focus no-focus :cwd default-directory)))
 
 (defun agent-shell-dashboard--session-label (session)
   "Return the buffer-name label to display for SESSION.
@@ -1309,7 +1321,7 @@ place, so a literal would accumulate across every call and refresh."
      'face 'agent-shell-dashboard-dim)
     (insert "\n")
     (agent-shell-dashboard--insert
-     "  n / p next / prev row · RET open · ? help"
+     "  n / p next / prev row · RET open · o other window · C-o preview · ? help"
      'face 'agent-shell-dashboard-dim)
     (insert "\n")))
 
@@ -1519,19 +1531,61 @@ and recent-session rows (`agent-shell-dashboard-session')."
     (or (get-text-property p 'agent-shell-dashboard-buffer)
         (get-text-property p 'agent-shell-dashboard-session))))
 
-(defun agent-shell-dashboard-open ()
-  "Open or reopen the session on the row at point.
-A live-session row is switched to; a recent-session row is resumed via
-`agent-shell-dashboard-resume-recent-function'."
-  (interactive)
+(defun agent-shell-dashboard--other-window-action ()
+  "Return a display action that preserves the current window.
+Capture it now: deferred restoration may run after the user selects
+another window."
+  (let ((origin (selected-window)))
+    (list
+     (list (lambda (buffer alist)
+             (with-selected-window (if (window-live-p origin) origin (selected-window))
+               (or (display-buffer-reuse-window buffer alist)
+                   (display-buffer-use-some-window buffer alist)
+                   (display-buffer-pop-up-window buffer alist)
+                   (user-error "Cannot display session in another window")))))
+     '(inhibit-same-window . t))))
+
+(defun agent-shell-dashboard--open-session (&optional other-window preview)
+  "Open the session at point, optionally in OTHER-WINDOW or as a PREVIEW.
+PREVIEW leaves focus in the dashboard and requests no-focus restoration."
   (let ((buf (agent-shell-dashboard--buffer-at-point))
-        (session (agent-shell-dashboard--session-at-point)))
+        (session (agent-shell-dashboard--session-at-point))
+        (display-buffer-overriding-action
+         (if other-window
+             (agent-shell-dashboard--other-window-action)
+           display-buffer-overriding-action)))
     (cond
      (buf (if (buffer-live-p buf)
-              (pop-to-buffer buf)
+              (if preview
+                  (or (display-buffer buf)
+                      (user-error "Cannot display session in another window"))
+                (pop-to-buffer buf))
             (user-error "That session's buffer is gone — press g to refresh")))
-     (session (funcall agent-shell-dashboard-resume-recent-function session))
+     (session
+      (if preview
+          (save-selected-window
+            (let ((restored (funcall agent-shell-dashboard-resume-recent-function session t)))
+              (unless (buffer-live-p restored)
+                (user-error "Resume function must return a live buffer for preview"))
+              (or (display-buffer restored)
+                  (user-error "Cannot display session in another window"))))
+        (funcall agent-shell-dashboard-resume-recent-function session)))
      (t (user-error "Point is not on a session row")))))
+
+(defun agent-shell-dashboard-open ()
+  "Open or reopen the session at point using the existing display policy."
+  (interactive)
+  (agent-shell-dashboard--open-session))
+
+(defun agent-shell-dashboard-open-other-window ()
+  "Open or reopen the session at point in another window and select it."
+  (interactive)
+  (agent-shell-dashboard--open-session t))
+
+(defun agent-shell-dashboard-preview ()
+  "Display or restore the session at point in another window without selecting it."
+  (interactive)
+  (agent-shell-dashboard--open-session t t))
 
 (defun agent-shell-dashboard--goto-first-row ()
   "Move point to the first navigable row, if any."
@@ -1729,7 +1783,9 @@ live buffer.  Refreshes afterwards so the reopened session appears."
     (princ "Navigation\n")
     (princ "  n / p         Next / previous session row\n")
     (princ "  TAB / S-TAB   Next / previous session row\n")
-    (princ "  RET / o       Open live session / reopen recent session at point\n\n")
+    (princ "  RET           Open live session / reopen recent session at point\n")
+    (princ "  o             Open session in another window and select it\n")
+    (princ "  C-o           Preview in another window; keep dashboard focus\n\n")
     (princ "Sessions\n")
     (princ "  c   New session\n")
     (princ "  w   New worktree session\n")
@@ -1753,7 +1809,6 @@ live buffer.  Refreshes afterwards so the reopened session appears."
   "TAB"       #'agent-shell-dashboard-next-row
   "<backtab>" #'agent-shell-dashboard-prev-row
   "RET"       #'agent-shell-dashboard-open
-  "o"         #'agent-shell-dashboard-open
   "c"         #'agent-shell-dashboard-new-session
   "w"         #'agent-shell-dashboard-new-worktree
   "R"         #'agent-shell-dashboard-resume-session
@@ -1770,6 +1825,8 @@ live buffer.  Refreshes afterwards so the reopened session appears."
 ;; Update existing keymaps too, so reloading enables these keys in open buffers.
 (keymap-set agent-shell-dashboard-mode-map "n" #'agent-shell-dashboard-next-row)
 (keymap-set agent-shell-dashboard-mode-map "p" #'agent-shell-dashboard-prev-row)
+(keymap-set agent-shell-dashboard-mode-map "o" #'agent-shell-dashboard-open-other-window)
+(keymap-set agent-shell-dashboard-mode-map "C-o" #'agent-shell-dashboard-preview)
 
 (define-derived-mode agent-shell-dashboard-mode special-mode "Agent-Dashboard"
   "Major mode for the agent-shell landing page."
@@ -1794,7 +1851,8 @@ live buffer.  Refreshes afterwards so the reopened session appears."
     (kbd "TAB")       #'agent-shell-dashboard-next-row
     (kbd "<backtab>") #'agent-shell-dashboard-prev-row
     (kbd "RET")       #'agent-shell-dashboard-open
-    "o" #'agent-shell-dashboard-open
+    "o" #'agent-shell-dashboard-open-other-window
+    (kbd "C-o") #'agent-shell-dashboard-preview
     "c" #'agent-shell-dashboard-new-session
     "w" #'agent-shell-dashboard-new-worktree
     "R" #'agent-shell-dashboard-resume-session
