@@ -16,8 +16,13 @@ of doom-dashboard.
   `⚠ Waiting`, `✓ Ready`, `[WT]` worktree), directory, model, and last activity.
 - **Quick actions** — the keybinding menu.
 - **Recent sessions** — the latest _previous_ (closed) sessions, read from
-  agent-shell transcripts under recent projects. `RET` reopens one. Max
+  agent-shell transcripts under recent projects, supporting both legacy
+  Markdown headers and YAML front matter. `RET` reopens one. Max
   `agent-shell-dashboard-recent-sessions-count` (default 4).
+
+Transcript headers supply the resume working directory.  If it is missing,
+the standard `.agent-shell/transcripts/` layout supplies the root; files with
+no determinable working directory are skipped.
 
 ## The last-reply summarizer
 

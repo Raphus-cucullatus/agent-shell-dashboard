@@ -59,6 +59,7 @@
 (require 'seq)
 (require 'map)
 (require 'cl-lib)
+(require 'json)
 (require 'modus-themes nil t)
 
 (declare-function evil-set-initial-state "evil-core" (mode state))
@@ -130,7 +131,8 @@ string to show in the first column of the Recent sessions section, or
 nil to fall back.  A closed session's buffer name is not recorded in the
 transcript, so set this to look it up in your own session-name store
 \(keyed by the plist's `:id').  When nil or it returns nil, the column
-falls back to the plist's `:name', then the working-directory name."
+falls back to the plist's `:name' (the transcript title when present),
+then the working-directory name."
   :type '(choice function (const :tag "Unset" nil)))
 
 (defcustom agent-shell-dashboard-resume-recent-function
@@ -972,13 +974,36 @@ directories of live sessions, and `default-directory' — deduplicated."
                 files))))
     (sort files (lambda (a b) (> (cdr a) (cdr b))))))
 
-(defun agent-shell-dashboard--header-field (name)
-  "Return the value of a `**NAME:** value' header line in the current buffer."
+(defun agent-shell-dashboard--header-field (name &optional frontmatter-key)
+  "Return header field NAME, optionally read from FRONTMATTER-KEY.
+Support legacy `**NAME:** value' lines and agent-shell's YAML front matter.
+Quoted front matter values are JSON strings as written by agent-shell."
   (save-excursion
     (goto-char (point-min))
-    (when (re-search-forward
-           (format "^\\*\\*%s:\\*\\* +\\(.+\\)$" (regexp-quote name)) nil t)
-      (string-trim (match-string 1)))))
+    (or (when (and frontmatter-key (looking-at "---$"))
+          (forward-line 1)
+          (let ((start (point)))
+            (when (re-search-forward "^---$" nil t)
+              (let ((end (match-beginning 0)))
+                (goto-char start)
+                (when (re-search-forward
+                       (format "^%s: +\\(.+\\)$"
+                               (regexp-quote frontmatter-key)) end t)
+                  (let ((value (string-trim (match-string 1))))
+                    (if (string-prefix-p "\"" value)
+                        (ignore-errors
+                          (with-temp-buffer
+                            (insert value)
+                            (goto-char (point-min))
+                            (let ((decoded (json-read)))
+                              (skip-chars-forward " \t\r\n")
+                              (and (eobp) (stringp decoded) decoded))))
+                      value)))))))
+        (progn
+          (goto-char (point-min))
+          (when (re-search-forward
+                 (format "^\\*\\*%s:\\*\\* +\\(.+\\)$" (regexp-quote name)) nil t)
+            (string-trim (match-string 1)))))))
 
 (defun agent-shell-dashboard--parse-time (s)
   "Parse header timestamp S (e.g. \"2026-07-09 22:38:46\") to `float-time', or nil."
@@ -988,18 +1013,29 @@ directories of live sessions, and `default-directory' — deduplicated."
 (defun agent-shell-dashboard--parse-transcript (file)
   "Parse FILE's transcript header into a session plist, or nil.
 Reads only the header region (not the whole transcript).  `:opened' is
-when the session was started (from the header); `:name' is left nil here
-and resolved for display via `agent-shell-dashboard-session-name-function'."
+when the session was started (from the header); `:name' is the transcript
+title when present.  A missing working directory is inferred only from
+the standard `.agent-shell/transcripts/' layout; otherwise skip FILE."
   (with-temp-buffer
     (insert-file-contents file nil 0 8192)
-    (let ((id (agent-shell-dashboard--header-field "Session ID"))
-          (cwd (agent-shell-dashboard--header-field "Working Directory"))
-          (agent (agent-shell-dashboard--header-field "Agent"))
-          (started (agent-shell-dashboard--header-field "Started")))
-      (when (and id (not (string-empty-p id)))
+    ;; Metadata precedes the first turn; never read fields from user/tool text.
+    (goto-char (point-min))
+    (when (re-search-forward "^## " nil t)
+      (narrow-to-region (point-min) (match-beginning 0)))
+    (let ((id (agent-shell-dashboard--header-field "Session ID" "session_id"))
+          (cwd (agent-shell-dashboard--header-field "Working Directory" "working_directory"))
+          (agent (agent-shell-dashboard--header-field "Agent" "agent"))
+          (started (agent-shell-dashboard--header-field "Started" "started"))
+          (title (agent-shell-dashboard--header-field "Title" "title")))
+      (unless (and (stringp cwd) (file-name-absolute-p cwd))
+        (let ((dir (file-name-directory (expand-file-name file))))
+          (setq cwd (when (string-match "\\`\\(.*/\\)\\.agent-shell/transcripts/\\'" dir)
+                      (match-string 1 dir)))))
+      (when (and (stringp id) (not (string-empty-p (string-trim id))) cwd)
         (list :id id
-              :cwd (or cwd default-directory)
+              :cwd cwd
               :agent (or agent "Agent")
+              :name (and title (not (string-empty-p title)) title)
               :opened (agent-shell-dashboard--parse-time started)
               :file file)))))
 
