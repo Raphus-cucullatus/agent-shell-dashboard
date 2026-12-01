@@ -108,7 +108,7 @@ A burst of activity within this window triggers a single refresh once it
 settles, so continuous streaming does not re-render on every chunk."
   :type 'number)
 
-(defcustom agent-shell-dashboard-recent-sessions-count 4
+(defcustom agent-shell-dashboard-recent-sessions-count 8
   "Maximum number of recent (previous) agent-shell sessions to list.
 Sessions are discovered from agent-shell transcript files under each
 known project's `.agent-shell/transcripts/' directory and live transcript
@@ -121,7 +121,7 @@ directories, newest first, excluding sessions that are already open."
 Called with no arguments; must return a list of plists, each with
 `:id' (session id string), `:cwd' (working directory), `:agent'
 \(display name), `:opened' (a `float-time' for when the session was
-started) and `:time' (a `float-time' for recency ordering).  An
+started) and `:time' (a `float-time' for recency ordering and display).  An
 optional `:name' overrides the displayed buffer name.  The default
 scans transcript files written by agent-shell; override to source
 sessions differently."
@@ -815,6 +815,12 @@ message when the summarizer program is unavailable."
   "Return a space whose display stretches point to COL (char units)."
   (propertize " " 'display `(space :align-to ,col)))
 
+(defun agent-shell-dashboard--pixel-width (text)
+  "Measure TEXT, using current buffer face remappings when supported."
+  ;; The optional buffer argument was introduced in Emacs 31.
+  (apply #'string-pixel-width text
+         (when (>= emacs-major-version 31) (list (current-buffer)))))
+
 (defun agent-shell-dashboard--badge (category worktree)
   "Return a propertized status badge for CATEGORY (WORKTREE tag optional).
 Rendered in a monospace family (`agent-shell-dashboard-badge-family',
@@ -1095,25 +1101,66 @@ Prefers `agent-shell-dashboard-session-name-function', then the plist's
         (and cwd (file-name-nondirectory (directory-file-name cwd))))
       "session"))
 
-(defun agent-shell-dashboard--insert-recent-session-row (session)
+(defun agent-shell-dashboard--project-name (cwd)
+  "Return the project directory name for CWD."
+  (let ((name (file-name-nondirectory
+               (directory-file-name (or cwd "")))))
+    (if (string-empty-p name) "—" name)))
+
+(defun agent-shell-dashboard--recent-column-widths (sessions)
+  "Return (TITLE-WIDTH . PROJECT-WIDTH) for SESSIONS in the current window."
+  (let* ((width (window-body-width
+                 (or (get-buffer-window (current-buffer) t) (selected-window))))
+         ;; Prefix, two gaps, and the date use 24 columns.  Keep at least
+         ;; twelve for the title and seven for the project in narrow windows.
+         (project-width (min 24 (max 7 (- width 36))
+                             (apply #'max 7
+                                    (mapcar (lambda (s)
+                                              (string-width
+                                               (agent-shell-dashboard--project-name (plist-get s :cwd))))
+                                            sessions))))
+         (title-width (max 12 (min 48 (- width project-width 24)))))
+    (cons title-width project-width)))
+
+(defun agent-shell-dashboard--column-field (text width face)
+  "Fit TEXT with FACE inside WIDTH default-font columns.
+On graphical displays, also check pixels for font fallback.  Emacs 31+
+additionally accounts for buffer-local face remappings."
+  (let ((limit width) field)
+    (while
+        (progn
+          (setq field (propertize (truncate-string-to-width text limit nil nil "…")
+                                  'face face))
+          (and (display-graphic-p) (> limit 1)
+               (> (agent-shell-dashboard--pixel-width field)
+                  (* width (default-font-width)))))
+      (setq limit (1- limit)))
+    field))
+
+(defun agent-shell-dashboard--insert-recent-session-row (session &optional widths)
   "Insert one Recent-sessions row for SESSION plist, propertized for RET.
-Columns: buffer name, working directory, and when the session was opened."
-  (let* ((name (agent-shell-dashboard--fit
-                (agent-shell-dashboard--session-label session) 34))
-         (cwd (agent-shell-dashboard--truncate-left
-               (abbreviate-file-name
-                (directory-file-name (or (plist-get session :cwd) "")))
-               agent-shell-dashboard-path-width))
-         (time (agent-shell-dashboard--relative-time
-                (or (plist-get session :opened) (plist-get session :time))))
+Columns are Title, Project, and Date.  WIDTHS is (TITLE-WIDTH . PROJECT-WIDTH);
+when omitted, compute widths for this session in the current window."
+  (let* ((widths (or widths (agent-shell-dashboard--recent-column-widths (list session))))
+         (name (agent-shell-dashboard--session-label session))
+         (cwd (or (plist-get session :cwd) ""))
+         (time (or (plist-get session :time) (plist-get session :opened)))
+         (date (if time (format-time-string "%Y-%m-%d %H:%M" (seconds-to-time time)) "—"))
+         (project-column (+ 6 (car widths)))
+         (date-column (+ project-column 2 (cdr widths)))
          (start (point)))
-    ;; Same absolute column stops as the session rows so both tables line up.
     (agent-shell-dashboard--insert "  ↻ " 'face 'agent-shell-dashboard-key)
-    (agent-shell-dashboard--insert (agent-shell-dashboard--fit name 34) 'face 'default)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-model))
-    (agent-shell-dashboard--insert cwd 'face 'agent-shell-dashboard-dim)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-time))
-    (agent-shell-dashboard--insert time 'face 'agent-shell-dashboard-dim)
+    (insert (agent-shell-dashboard--align-to 4))
+    (agent-shell-dashboard--insert
+     (agent-shell-dashboard--column-field name (car widths) 'default)
+     'help-echo name)
+    (insert "  " (agent-shell-dashboard--align-to project-column))
+    (agent-shell-dashboard--insert
+     (agent-shell-dashboard--column-field
+      (agent-shell-dashboard--project-name (plist-get session :cwd)) (cdr widths) 'agent-shell-dashboard-dim)
+     'help-echo cwd)
+    (insert "  " (agent-shell-dashboard--align-to date-column))
+    (agent-shell-dashboard--insert date 'face 'agent-shell-dashboard-dim)
     (insert "\n")
     ;; Whole row carries its session plist so RET/o resumes it.
     (add-text-properties start (point)
@@ -1125,8 +1172,19 @@ Columns: buffer name, working directory, and when the session was opened."
                           (funcall agent-shell-dashboard-recent-sessions-function))))
     (agent-shell-dashboard--insert-heading
      "Recent sessions" 'agent-shell-dashboard-heading-projects "— RET reopens")
-    (dolist (s sessions)
-      (agent-shell-dashboard--insert-recent-session-row s))))
+    (let* ((widths (agent-shell-dashboard--recent-column-widths sessions))
+           (project-column (+ 6 (car widths)))
+           (date-column (+ project-column 2 (cdr widths))))
+      (insert (agent-shell-dashboard--align-to 4))
+      (agent-shell-dashboard--insert
+       (agent-shell-dashboard--column-field "Title" (car widths) 'agent-shell-dashboard-dim))
+      (insert "  " (agent-shell-dashboard--align-to project-column))
+      (agent-shell-dashboard--insert
+       (agent-shell-dashboard--column-field "Project" (cdr widths) 'agent-shell-dashboard-dim))
+      (insert "  " (agent-shell-dashboard--align-to date-column))
+      (agent-shell-dashboard--insert "Date\n" 'face 'agent-shell-dashboard-dim)
+      (dolist (s sessions)
+        (agent-shell-dashboard--insert-recent-session-row s widths)))))
 
 (defun agent-shell-dashboard--insert-banner ()
   "Insert the ASCII banner and heartbeat subtitle."

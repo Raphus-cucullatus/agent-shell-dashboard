@@ -218,6 +218,83 @@ model: \"example-model\"
                               (plist-get (car sessions) :file)) "newer.md")))))
       (delete-directory dir t))))
 
+(ert-deftest agent-shell-dashboard-test-recent-row ()
+  (let* ((agent-shell-dashboard-session-name-function nil)
+         (session '(:id "recent" :cwd "/tmp/project/" :name "Topic"
+                    :opened 1000 :time 4000)))
+    (should (equal (agent-shell-dashboard--session-label session) "Topic"))
+    (should (equal (agent-shell-dashboard--session-label '(:cwd "/tmp/project/"))
+                   "project"))
+    (let ((agent-shell-dashboard-session-name-function (lambda (_s) "Custom")))
+      (should (equal (agent-shell-dashboard--session-label session) "Custom")))
+    (let ((date (format-time-string "%Y-%m-%d %H:%M" (seconds-to-time 4000)))
+          (fallback-date (format-time-string "%Y-%m-%d %H:%M" (seconds-to-time 1000))))
+      (with-temp-buffer
+        (agent-shell-dashboard--insert-recent-session-row session)
+        (should (string-match-p (concat "project  +" (regexp-quote date))
+                                (buffer-string)))
+        (should (equal (get-text-property (point-min) 'agent-shell-dashboard-session)
+                       session))
+        (goto-char (point-min))
+        (search-forward "project")
+        (should (equal (get-text-property (1- (point)) 'help-echo) "/tmp/project/"))
+        (erase-buffer)
+        (agent-shell-dashboard--insert-recent-session-row
+         '(:id "fallback" :cwd "/tmp/project/" :opened 1000))
+        (should (string-match-p (regexp-quote fallback-date) (buffer-string)))
+        (erase-buffer)
+        (agent-shell-dashboard--insert-recent-session-row '(:id "no-date"))
+        (should (string-suffix-p "—\n" (buffer-string)))))))
+
+(ert-deftest agent-shell-dashboard-test-recent-columns ()
+  (let* ((time (float-time (encode-time 0 30 21 1 12 2026)))
+         (date (format-time-string "%Y-%m-%d %H:%M" (seconds-to-time time)))
+         (sessions (list (list :id "ascii" :name "Short title" :cwd "/tmp/project/" :time time)
+                         (list :id "unicode" :name (make-string 40 ?会)
+                               :cwd "/tmp/project-with-a-very-long-name/" :time time)))
+         (agent-shell-dashboard-session-name-function nil))
+    (dolist (width '(43 80 120))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) width)))
+          (let ((agent-shell-dashboard-recent-sessions-function
+                 (lambda () sessions)))
+            (agent-shell-dashboard--insert-recent-sessions)))
+        (let* ((lines (split-string (buffer-string) "\n" t))
+               (header (seq-find (lambda (line) (string-match-p "Title.*Project.*Date" line))
+                                 lines))
+               (rows (seq-filter (lambda (line) (string-prefix-p "  ↻ " line)) lines))
+               stops)
+          (should (= (length rows) 2))
+          ;; Compare display alignment stops, not character counts: fallback
+          ;; fonts need not render a Chinese character as two Latin cells.
+          (dolist (line (cons header rows))
+            (let (columns)
+              (dotimes (i (length line))
+                (let ((display (get-text-property i 'display line)))
+                  (when (eq (car-safe display) 'space)
+                    (push (plist-get (cdr display) :align-to) columns)))
+                (should-not (memq 'fixed-pitch
+                                 (ensure-list (get-text-property i 'face line)))))
+              (setq columns (nreverse columns))
+              (should (= (length columns) 3))
+              (if stops (should (equal columns stops)) (setq stops columns))))
+          (should (<= (+ (car (last stops)) 16) width))
+          (dolist (row rows) (should (string-match-p (regexp-quote date) row)))
+          (should (string-match-p "…" (cadr rows))))))))
+
+(ert-deftest agent-shell-dashboard-test-recent-field-pixels ()
+  ;; Simulate a fallback font whose CJK glyphs are wider than string-width
+  ;; predicts.  Keep the default face and fit within the actual pixel budget.
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+            ((symbol-function 'default-font-width) (lambda () 8))
+            ((symbol-function 'string-pixel-width)
+             (lambda (text &optional _buffer)
+               (seq-reduce (lambda (sum char) (+ sum (if (> char 127) 24 8))) text 0))))
+    (let ((field (agent-shell-dashboard--column-field (make-string 20 ?会) 12 'default)))
+      (should (<= (string-pixel-width field) (* 12 8)))
+      (should (string-suffix-p "…" field))
+      (should (eq (get-text-property 0 'face field) 'default)))))
+
 (ert-deftest agent-shell-dashboard-test-item-navigation ()
   (with-temp-buffer
     (agent-shell-dashboard-mode)

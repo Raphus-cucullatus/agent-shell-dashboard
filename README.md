@@ -17,8 +17,15 @@ of doom-dashboard.
 - **Quick actions** — the keybinding menu.
 - **Recent sessions** — the latest _previous_ (closed) sessions, read from
   agent-shell transcripts across known projects, supporting both legacy
-  Markdown headers and YAML front matter. `RET` reopens one. Max
-  `agent-shell-dashboard-recent-sessions-count` (default 4).
+  Markdown headers and YAML front matter. Displays **Title**, **Project**, and
+  **Date** columns: the transcript title when present (otherwise the directory
+  name), the project directory name, and last transcript activity in local
+  `YYYY-MM-DD HH:mm` format. Full titles and paths are available on hover;
+  column widths adapt to the window. Columns use absolute display alignment
+  with the dashboard's normal fonts; graphical displays also truncate fields
+  by pixel width. Recency is ordered by transcript
+  modification time. `RET` reopens one. Max
+  `agent-shell-dashboard-recent-sessions-count` (default 8).
 
 Recent sessions scan all `project.el` known projects, Projectile's known
 projects when loaded, and the actual transcript directories of live sessions.
@@ -121,6 +128,7 @@ highlight alone).
 ## Dependencies
 
 Requires **Emacs 29.1+**. External dependency: **`agent-shell`**.
+Pixel fitting includes buffer-local face remappings on Emacs 31+.
 Built-in `project.el` supplies the known project catalogue.
 Optional, auto-detected: `modus-themes`
 (faces recolor on theme toggle), `projectile` (widens the Recent sessions scan),
