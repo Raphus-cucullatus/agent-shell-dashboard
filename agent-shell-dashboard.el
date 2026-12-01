@@ -403,6 +403,21 @@ Missing values are displayed as \"—\"."
 (defvar agent-shell-dashboard--unseen (make-hash-table :test 'eq)
   "Hash of agent-shell buffers with agent output the user has not yet seen.")
 
+(defvar agent-shell-dashboard--session-order (make-hash-table :test 'eq)
+  "Hash of session buffers to their immutable first-registration ordinal.")
+
+(defvar agent-shell-dashboard--next-session-order 0
+  "Last assigned session ordinal; preserved when the dashboard is reloaded.")
+
+(defun agent-shell-dashboard--register-session (buffer)
+  "Register BUFFER once and install its buffer-local cleanup hook.
+Also covers sessions already open when the dashboard is first loaded."
+  (unless (gethash buffer agent-shell-dashboard--session-order)
+    (puthash buffer (cl-incf agent-shell-dashboard--next-session-order)
+             agent-shell-dashboard--session-order))
+  (with-current-buffer buffer
+    (add-hook 'kill-buffer-hook #'agent-shell-dashboard--forget-buffer nil t)))
+
 (defun agent-shell-dashboard--activity-of (buffer)
   "Return BUFFER's last-activity `float-time', or 0 when unknown."
   (gethash buffer agent-shell-dashboard--activity 0))
@@ -473,6 +488,21 @@ reorders the list the way a full category sort did."
                      (agent-shell-dashboard--activity-of b))
                 ;; Different groups: the non-killed one sorts first.
                 (not ka)))))))
+
+(defun agent-shell-dashboard--sorted-sessions (buffers)
+  "Return BUFFERS in first-registration order, with killed sessions last.
+Output, access, renaming, and ordinary status changes do not reorder rows."
+  ;; Register before sorting, so comparator call order cannot assign ordinals.
+  (dolist (buffer buffers)
+    (agent-shell-dashboard--register-session buffer))
+  (sort (copy-sequence buffers)
+        (lambda (a b)
+          (let ((ka (eq (agent-shell-dashboard--category a) 'killed))
+                (kb (eq (agent-shell-dashboard--category b) 'killed)))
+            (if (eq ka kb)
+                (< (gethash a agent-shell-dashboard--session-order)
+                   (gethash b agent-shell-dashboard--session-order))
+              (not ka))))))
 
 ;;;; Last-message analysis (generic; mirrors my-ai.el, reimplemented here)
 
@@ -1286,15 +1316,16 @@ place, so a literal would accumulate across every call and refresh."
 (defun agent-shell-dashboard--render ()
   "Render the whole dashboard into the current buffer.
 Assumes the buffer is current and writable."
-  (let* ((buffers (agent-shell-dashboard--sorted-buffers))
+  (let* ((buffers (agent-shell-dashboard--buffers))
          (widths (agent-shell-dashboard--session-column-widths buffers))
+         (sessions (agent-shell-dashboard--sorted-sessions buffers))
          (live (seq-remove (lambda (b) (eq (agent-shell-dashboard--category b) 'killed))
-                           buffers)))
+                           (agent-shell-dashboard--sorted-buffers buffers))))
     (erase-buffer)
     (agent-shell-dashboard--insert-banner)
     (agent-shell-dashboard--insert-subtitle buffers)
     (agent-shell-dashboard--insert-needs-you live widths)
-    (agent-shell-dashboard--insert-sessions buffers widths)
+    (agent-shell-dashboard--insert-sessions sessions widths)
     (agent-shell-dashboard--insert-actions)
     (agent-shell-dashboard--insert-recent-sessions)
     (agent-shell-dashboard--insert-footer buffers)
@@ -1440,11 +1471,12 @@ dashboard buffer exists.  Accepts and ignores any advice arguments."
 (defun agent-shell-dashboard--forget-buffer ()
   "Drop the current buffer from the tracker hashes (on kill)."
   (agent-shell-dashboard--mark-seen (current-buffer))
-  (remhash (current-buffer) agent-shell-dashboard--activity))
+  (remhash (current-buffer) agent-shell-dashboard--activity)
+  (remhash (current-buffer) agent-shell-dashboard--session-order))
 
 (defun agent-shell-dashboard--register-tracker ()
   "Register buffer-local kill cleanup for the current agent-shell buffer."
-  (add-hook 'kill-buffer-hook #'agent-shell-dashboard--forget-buffer nil t))
+  (agent-shell-dashboard--register-session (current-buffer)))
 
 (defun agent-shell-dashboard--install-hooks ()
   "Advise `agent-shell' activity functions and install the tracker.

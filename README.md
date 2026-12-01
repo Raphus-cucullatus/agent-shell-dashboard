@@ -19,6 +19,11 @@ of doom-dashboard.
   used tokens versus capacity; Activity shows time since the last output.
   Complete titles, project paths, and clipped values are available on hover.
   Needs you keeps decision hints and reply summaries beneath the Title column.
+  Rows follow first-registration order, with killed sessions at the bottom.
+  Streaming output, status changes, visits, and renaming update the contents
+  without reordering live rows. New sessions append to the live group.
+  Existing sessions are registered in their current access order on the first
+  dashboard display; subsequent refreshes and reloads retain those ordinals.
 - **Quick actions** — the keybinding menu.
 - **Recent sessions** — the latest _previous_ (closed) sessions, read from
   agent-shell transcripts across known projects, supporting both legacy
