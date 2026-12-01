@@ -1182,7 +1182,7 @@ place, so a literal would accumulate across every call and refresh."
      'face 'agent-shell-dashboard-dim)
     (insert "\n")
     (agent-shell-dashboard--insert
-     "  TAB / S-TAB next / prev row · RET open · ? help"
+     "  n / p next / prev row · RET open · ? help"
      'face 'agent-shell-dashboard-dim)
     (insert "\n")))
 
@@ -1597,6 +1597,7 @@ live buffer.  Refreshes afterwards so the reopened session appears."
     (princ "agent-shell-dashboard — keybindings\n")
     (princ "===================================\n\n")
     (princ "Navigation\n")
+    (princ "  n / p         Next / previous session row\n")
     (princ "  TAB / S-TAB   Next / previous session row\n")
     (princ "  RET / o       Open live session / reopen recent session at point\n\n")
     (princ "Sessions\n")
@@ -1636,6 +1637,10 @@ live buffer.  Refreshes afterwards so the reopened session appears."
   "?"         #'agent-shell-dashboard-help
   "q"         #'quit-window)
 
+;; Update existing keymaps too, so reloading enables these keys in open buffers.
+(keymap-set agent-shell-dashboard-mode-map "n" #'agent-shell-dashboard-next-row)
+(keymap-set agent-shell-dashboard-mode-map "p" #'agent-shell-dashboard-prev-row)
+
 (define-derived-mode agent-shell-dashboard-mode special-mode "Agent-Dashboard"
   "Major mode for the agent-shell landing page."
   (setq-local truncate-lines t
@@ -1654,6 +1659,8 @@ live buffer.  Refreshes afterwards so the reopened session appears."
 (with-eval-after-load 'evil
   (evil-set-initial-state 'agent-shell-dashboard-mode 'normal)
   (evil-define-key* 'normal agent-shell-dashboard-mode-map
+    "n"               #'agent-shell-dashboard-next-row
+    "p"               #'agent-shell-dashboard-prev-row
     (kbd "TAB")       #'agent-shell-dashboard-next-row
     (kbd "<backtab>") #'agent-shell-dashboard-prev-row
     (kbd "RET")       #'agent-shell-dashboard-open

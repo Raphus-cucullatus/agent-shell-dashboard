@@ -100,7 +100,7 @@ Then `doom sync` and restart. Bind it if you like: `(map! :leader "d" #'agent-sh
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
 | `RET` / `o` | Open (live) / reopen (recent) session | `R` | Reopen a previous session |
-| `TAB` / `S-TAB` | Next / prev row | `f` | Fork session at point |
+| `n` / `p` (also `TAB` / `S-TAB`) | Next / prev session row | `f` | Fork session at point |
 | `c` | New session | `m` | Set model at point |
 | `w` | New worktree session | `r` | Rename session at point |
 | `a` | Conclusions report (async) | `K` | Kill session at point |
@@ -110,7 +110,9 @@ Then `doom sync` and restart. Bind it if you like: `(map! :leader "d" #'agent-sh
 Every action delegates to a configurable `agent-shell-dashboard-*-function`, so
 you can wire keys to your own commands without editing the package.
 
-Move between session rows with `TAB` / `S-TAB`; the current row — the target of
+Move between session rows with `n` / `p` (or `TAB` / `S-TAB`), skipping headings,
+excerpts, and the Quick actions menu. At the first or last row, point stays
+in place. The current row — the target of
 every "at point" action — is highlighted via `hl-line-mode`, with a slim `hbar`
 cursor marking exact point. Customize `agent-shell-dashboard-cursor-type`
 (any `cursor-type` value, or `nil` to hide the cursor and rely on the row

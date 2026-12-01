@@ -218,6 +218,46 @@ model: \"example-model\"
                               (plist-get (car sessions) :file)) "newer.md")))))
       (delete-directory dir t))))
 
+(ert-deftest agent-shell-dashboard-test-item-navigation ()
+  (with-temp-buffer
+    (agent-shell-dashboard-mode)
+    (let ((inhibit-read-only t) rows)
+      (insert "Banner\n\nNeeds you\n\n")
+      (push (point) rows)
+      (insert (propertize "Waiting session\n" 'agent-shell-dashboard-buffer 'waiting))
+      (insert "  Reply excerpt\n\nSessions\n\n")
+      (push (point) rows)
+      (insert (propertize "Ready session\n" 'agent-shell-dashboard-buffer 'ready))
+      (insert "\nQuick actions\n  [c] New session\n\nRecent sessions\n\n"
+              "    Title  Project  Date\n")
+      (push (point) rows)
+      (insert (propertize "Recent session\n" 'agent-shell-dashboard-session '(:id "recent")))
+      (insert "\nFooter\n")
+      (setq rows (nreverse rows))
+      (goto-char (point-min))
+      ;; Dispatch the actual keys, rather than calling navigation functions.
+      (dolist (pos rows)
+        (call-interactively (key-binding (kbd "n")))
+        (should (= (point) pos)))
+      (call-interactively (key-binding (kbd "n")))
+      (should (= (point) (car (last rows))))
+      (dolist (pos (cdr (reverse rows)))
+        (call-interactively (key-binding (kbd "p")))
+        (should (= (point) pos)))
+      (call-interactively (key-binding (kbd "p")))
+      (should (= (point) (car rows)))
+      (goto-char (point-max))
+      (call-interactively (key-binding (kbd "p")))
+      (should (= (point) (car (last rows))))))
+  (with-temp-buffer
+    (agent-shell-dashboard-mode)
+    (let ((inhibit-read-only t)) (insert "No sessions\n\nQuick actions\n"))
+    (goto-char (point-min))
+    (call-interactively (key-binding (kbd "n")))
+    (should (= (point) (point-min)))
+    (call-interactively (key-binding (kbd "p")))
+    (should (= (point) (point-min)))))
+
 (ert-deftest agent-shell-dashboard-test-modus-after-compilation ()
   (let* ((colors '(blue-warmer fg-dim red-warmer cyan-cooler yellow-warmer
                   magenta-cooler green-cooler bg-green-subtle bg-yellow-subtle
