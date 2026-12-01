@@ -14,6 +14,11 @@ of doom-dashboard.
   reply** (see below) and a hint when it looks like it's asking you something.
 - **Sessions** — every live session with a status badge (`● Done`, `⏳ Working`,
   `⚠ Waiting`, `✓ Ready`, `[WT]` worktree), directory, model, and last activity.
+  Sessions and Needs you share aligned **Status**, **Title**, **Project**,
+  **Model**, **Context**, **Thought**, and **Activity** columns. Context shows
+  used tokens versus capacity; Activity shows time since the last output.
+  Complete titles, project paths, and clipped values are available on hover.
+  Needs you keeps decision hints and reply summaries beneath the Title column.
 - **Quick actions** — the keybinding menu.
 - **Recent sessions** — the latest _previous_ (closed) sessions, read from
   agent-shell transcripts across known projects, supporting both legacy

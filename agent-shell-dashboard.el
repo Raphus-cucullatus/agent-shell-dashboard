@@ -152,7 +152,8 @@ Called with one argument: the session plist (see
   :type 'integer)
 
 (defcustom agent-shell-dashboard-path-width 30
-  "Column width for the working-directory path in the Sessions table."
+  "Maximum width of the Project column in Sessions and Needs you.
+The column can shrink in narrower windows; full paths are available on hover."
   :type 'integer)
 
 (defcustom agent-shell-dashboard-cursor-type 'hbar
@@ -374,10 +375,9 @@ Red, matching how `agent-shell-manager' colors its \"Killed\" status.")
       (string-trim (replace-regexp-in-string " *([^)]*)\\'" "" name))
     "—"))
 
-(defun agent-shell-dashboard--model (buffer)
-  "Return BUFFER's slim model cell: \"Model [used/ctx] Thought\".
-Context is the tokens used vs the session's context window; Thought is
-the reasoning level (omitted when unavailable).  Falls back to \"—\"."
+(defun agent-shell-dashboard--model-columns (buffer)
+  "Return BUFFER's model, context usage, and thought-level column values.
+Missing values are displayed as \"—\"."
   (or (ignore-errors
         (with-current-buffer buffer
           (let* ((state (agent-shell--state))
@@ -387,14 +387,13 @@ the reasoning level (omitted when unavailable).  Falls back to \"—\"."
                  (used (map-elt usage :context-used))
                  (size (map-elt usage :context-size))
                  (ctx (when (and used size (> size 0) (> used 0))
-                        (format " [%s/%s]"
+                        (format "%s/%s"
                                 (agent-shell-dashboard--humanize-tokens used)
                                 (agent-shell-dashboard--humanize-tokens size))))
-                 (thought (agent-shell-get-thought-level-name state))
-                 (thl (when (and thought (not (string-empty-p thought)))
-                        (concat " " thought))))
-            (concat name (or ctx "") (or thl "")))))
-      "—"))
+                 (thought (agent-shell-get-thought-level-name state)))
+            (list name (or ctx "—")
+                  (if (and thought (not (string-empty-p thought))) thought "—")))))
+      '("—" "—" "—")))
 
 ;; --- unseen / activity tracker (in-package; installed in the hooks section) ---
 
@@ -771,12 +770,6 @@ message when the summarizer program is unavailable."
   "Return BUFFER's name with surrounding asterisks stripped."
   (replace-regexp-in-string "\\`\\*\\|\\*\\'" "" (buffer-name buffer)))
 
-(defun agent-shell-dashboard--truncate-left (str width)
-  "Truncate STR to WIDTH, keeping the tail and prefixing \"…\" when cut."
-  (if (<= (length str) width)
-      (concat str (make-string (- width (length str)) ?\s))
-    (concat "…" (substring str (- (length str) (1- width))))))
-
 (defun agent-shell-dashboard--fit (str width)
   "Fit STR to exactly WIDTH: pad with spaces, or truncate with a trailing ellipsis."
   (cond
@@ -806,11 +799,6 @@ message when the summarizer program is unavailable."
 ;; with `:align-to' stretch spaces so every column starts at the same x on
 ;; every row — independent of the badge glyph/label widths and of the
 ;; proportional prose font.  This is what keeps the table from jittering.
-(defconst agent-shell-dashboard--col-name 18 "Column where the name field starts.")
-(defconst agent-shell-dashboard--col-path 38 "Column where the path field starts.")
-(defconst agent-shell-dashboard--col-model 70 "Column where the model field starts.")
-(defconst agent-shell-dashboard--col-time 100 "Column where the time field starts.")
-
 (defun agent-shell-dashboard--align-to (col)
   "Return a space whose display stretches point to COL (char units)."
   (propertize " " 'display `(space :align-to ,col)))
@@ -848,33 +836,78 @@ font; a leading and trailing space keep glyph and label off the border."
                 " " base)
       base)))
 
-(defun agent-shell-dashboard--insert-session-row (buffer)
-  "Insert one Sessions/Needs-you row for BUFFER, propertized for navigation."
+(defun agent-shell-dashboard--session-column-widths (buffers)
+  "Return widths for Status, Title, Project, Model, Context, Thought, Activity.
+Use one layout for all BUFFERS in both Sessions and Needs you."
+  (let ((status 12) (project 7) (model 5)
+        (width (window-body-width
+                (or (get-buffer-window (current-buffer) t) (selected-window)))))
+    (dolist (buffer buffers)
+      (let* ((cwd (agent-shell-dashboard--cwd buffer))
+             (badge (agent-shell-dashboard--badge
+                     (agent-shell-dashboard--category buffer)
+                     (agent-shell-dashboard--linked-worktree-p cwd)))
+             (badge-width (if (display-graphic-p)
+                              (ceiling (/ (float (agent-shell-dashboard--pixel-width badge))
+                                          (default-font-width)))
+                            (string-width badge))))
+        ;; Include space for badge borders and optional [WT], preserving its font.
+        (setq status (max status (1+ badge-width))
+              project (max project (string-width (agent-shell-dashboard--project-name cwd)))
+              model (max model (string-width (car (agent-shell-dashboard--model-columns buffer)))))))
+    ;; Prefix and six gaps use 14 columns; Context/Thought/Activity use 27.
+    (let* ((fixed (+ status 41))
+           (project (min agent-shell-dashboard-path-width project
+                         (max 7 (/ (- width fixed 15) 3))))
+           (model (min 18 model (max 5 (/ (- width fixed project 10) 2))))
+           (title (max 5 (min 40 (- width fixed project model)))))
+      (list status title project model 11 7 9))))
+
+(defun agent-shell-dashboard--insert-session-header (widths)
+  "Insert a session table header aligned using WIDTHS."
+  (let ((column 2))
+    (cl-mapc
+     (lambda (label width)
+       (when (> column 2) (insert "  "))
+       (insert (agent-shell-dashboard--align-to column))
+       (agent-shell-dashboard--insert
+        (agent-shell-dashboard--column-field label width 'agent-shell-dashboard-dim))
+       (setq column (+ column width 2)))
+     '("Status" "Title" "Project" "Model" "Context" "Thought" "Activity") widths)
+    (insert "\n")))
+
+(defun agent-shell-dashboard--insert-session-row (buffer &optional widths)
+  "Insert a Sessions/Needs-you row for BUFFER using shared column WIDTHS.
+The whole row carries BUFFER for navigation; complete field values are
+available on hover."
   (let* ((cat (agent-shell-dashboard--category buffer))
+         (widths (or widths (agent-shell-dashboard--session-column-widths (list buffer))))
+         (path (agent-shell-dashboard--cwd buffer))
          (wt (agent-shell-dashboard--linked-worktree-p
-              (agent-shell-dashboard--cwd buffer)))
+              path))
          (badge (agent-shell-dashboard--badge cat wt))
          (name (agent-shell-dashboard--clean-name buffer))
-         (path (agent-shell-dashboard--truncate-left
-                (abbreviate-file-name (agent-shell-dashboard--cwd buffer))
-                agent-shell-dashboard-path-width))
-         (model (agent-shell-dashboard--model buffer))
+         (project (agent-shell-dashboard--project-name path))
+         (model (agent-shell-dashboard--model-columns buffer))
          (time (agent-shell-dashboard--relative-time
                 (agent-shell-dashboard--activity-of buffer)))
+         (column (+ 4 (car widths)))
          (start (point)))
-    ;; Columns are pinned with `:align-to' so nothing shifts when badge
-    ;; widths differ.  Fields are truncated (not space-padded) since the
-    ;; stretch spaces provide the gaps.
-    (insert "  " badge)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-name))
-    (agent-shell-dashboard--insert (agent-shell-dashboard--fit name 18) 'face 'default)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-path))
-    (agent-shell-dashboard--insert path 'face 'agent-shell-dashboard-dim)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-model))
-    (agent-shell-dashboard--insert (agent-shell-dashboard--fit model 28)
-                                   'face 'agent-shell-dashboard-model)
-    (insert (agent-shell-dashboard--align-to agent-shell-dashboard--col-time))
-    (agent-shell-dashboard--insert time 'face 'agent-shell-dashboard-dim)
+    (insert "  " (agent-shell-dashboard--align-to 2) badge)
+    (cl-mapc
+     (lambda (cell width)
+       (insert "  " (agent-shell-dashboard--align-to column))
+       (agent-shell-dashboard--insert
+        (agent-shell-dashboard--column-field (nth 0 cell) width (nth 1 cell))
+        'help-echo (nth 2 cell))
+       (setq column (+ column width 2)))
+     (list (list name 'default name)
+           (list project 'agent-shell-dashboard-dim path)
+           (list (nth 0 model) 'agent-shell-dashboard-model (nth 0 model))
+           (list (nth 1 model) 'agent-shell-dashboard-model (nth 1 model))
+           (list (nth 2 model) 'agent-shell-dashboard-model (nth 2 model))
+           (list time 'agent-shell-dashboard-dim time))
+     (cdr widths))
     (insert "\n")
     ;; Whole row carries its buffer object so RET/o/K/m act on it.  Rows are
     ;; distinguished for navigation by this per-row value (a boolean marker
@@ -882,9 +915,10 @@ font; a leading and trailing space keep glyph and label off the border."
     (add-text-properties start (point)
                          (list 'agent-shell-dashboard-buffer buffer))))
 
-(defun agent-shell-dashboard--insert-needs-you (buffers)
+(defun agent-shell-dashboard--insert-needs-you (buffers &optional widths)
   "Insert the \"Needs you\" section for the needy subset of BUFFERS."
-  (let ((needy (seq-filter
+  (let ((widths (or widths (agent-shell-dashboard--session-column-widths buffers)))
+        (needy (seq-filter
                 (lambda (b) (memq (agent-shell-dashboard--category b) '(waiting done)))
                 buffers)))
     (agent-shell-dashboard--insert-heading
@@ -893,8 +927,9 @@ font; a leading and trailing space keep glyph and label off the border."
     (if (null needy)
         (agent-shell-dashboard--insert
          "  Nothing waiting on you. \n" 'face 'agent-shell-dashboard-dim)
+      (agent-shell-dashboard--insert-session-header widths)
       (dolist (b needy)
-        (agent-shell-dashboard--insert-session-row b)
+        (agent-shell-dashboard--insert-session-row b widths)
         (let* ((msg (agent-shell-dashboard--last-agent-message b))
                (hint (or (agent-shell-dashboard--decision-hint msg)
                          (and (eq (agent-shell-dashboard--category b) 'waiting)
@@ -902,13 +937,15 @@ font; a leading and trailing space keep glyph and label off the border."
                (excerpt (ignore-errors
                           (funcall agent-shell-dashboard-excerpt-function b msg))))
           (when hint
-            (agent-shell-dashboard--insert (concat "    ↳ " hint "\n")
+            (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
+            (agent-shell-dashboard--insert (concat "↳ " hint "\n")
                                            'face 'agent-shell-dashboard-attention))
           (when excerpt
-            (agent-shell-dashboard--insert (concat "    │ " excerpt "\n")
+            (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
+            (agent-shell-dashboard--insert (concat "│ " excerpt "\n")
                                            'face 'agent-shell-dashboard-quote)))))))
 
-(defun agent-shell-dashboard--insert-sessions (buffers)
+(defun agent-shell-dashboard--insert-sessions (buffers &optional widths)
   "Insert the Sessions section listing all BUFFERS."
   (agent-shell-dashboard--insert-heading
    "Sessions" 'agent-shell-dashboard-heading-sessions "— RET open · g refresh")
@@ -916,8 +953,10 @@ font; a leading and trailing space keep glyph and label off the border."
       (agent-shell-dashboard--insert
        "  No agent-shell sessions. Press c to start one.\n"
        'face 'agent-shell-dashboard-dim)
-    (dolist (b buffers)
-      (agent-shell-dashboard--insert-session-row b))))
+    (let ((widths (or widths (agent-shell-dashboard--session-column-widths buffers))))
+      (agent-shell-dashboard--insert-session-header widths)
+      (dolist (b buffers)
+        (agent-shell-dashboard--insert-session-row b widths)))))
 
 (defun agent-shell-dashboard--insert-action (spec)
   "Insert one `[key] label' cell for SPEC, a (KEY . LABEL) cons, padded."
@@ -1248,13 +1287,14 @@ place, so a literal would accumulate across every call and refresh."
   "Render the whole dashboard into the current buffer.
 Assumes the buffer is current and writable."
   (let* ((buffers (agent-shell-dashboard--sorted-buffers))
+         (widths (agent-shell-dashboard--session-column-widths buffers))
          (live (seq-remove (lambda (b) (eq (agent-shell-dashboard--category b) 'killed))
                            buffers)))
     (erase-buffer)
     (agent-shell-dashboard--insert-banner)
     (agent-shell-dashboard--insert-subtitle buffers)
-    (agent-shell-dashboard--insert-needs-you live)
-    (agent-shell-dashboard--insert-sessions buffers)
+    (agent-shell-dashboard--insert-needs-you live widths)
+    (agent-shell-dashboard--insert-sessions buffers widths)
     (agent-shell-dashboard--insert-actions)
     (agent-shell-dashboard--insert-recent-sessions)
     (agent-shell-dashboard--insert-footer buffers)
