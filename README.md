@@ -106,10 +106,22 @@ highlight alone).
 
 ## Dependencies
 
-Only hard dependency: **`agent-shell`**. Optional, auto-detected: `modus-themes`
+Requires **Emacs 29.1+**. External dependency: **`agent-shell`**.
+Optional, auto-detected: `modus-themes`
 (faces recolor on theme toggle), `projectile` (widens the Recent sessions scan),
 `agent-shell-manager` (extra refresh trigger). A visible dashboard
 refreshes on demand (`g`), on an idle timer, and (debounced) on agent activity.
+
+## Tests
+
+Run the regression tests with `agent-shell` installed in your Emacs
+package directory:
+
+```sh
+emacs --batch -Q \
+  --eval '(progn (require (quote package)) (package-initialize))' \
+  -L . -l test/agent-shell-dashboard-test.el -f ert-run-tests-batch-and-exit
+```
 
 ## License
 

@@ -6,7 +6,7 @@
 ;; Maintainer: Wanderson Ferreira
 ;; URL: https://github.com/wandersoncferreira/agent-shell-dashboard
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (agent-shell "0.1"))
+;; Package-Requires: ((emacs "29.1") (agent-shell "0.1"))
 ;; Keywords: convenience, tools
 
 ;; This file is not part of GNU Emacs.
@@ -60,6 +60,9 @@
 (require 'map)
 (require 'cl-lib)
 (require 'modus-themes nil t)
+
+(declare-function evil-set-initial-state "evil-core" (mode state))
+(declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 
 ;;;; Customization
 
@@ -1704,36 +1707,39 @@ the reset path."
   (if (not (agent-shell-dashboard--modus-active-p))
       (agent-shell-dashboard--reset-theme-faces)
     (ignore-errors
-      (modus-themes-with-colors
-        (dolist (fs `((agent-shell-dashboard-banner :foreground ,blue-warmer :weight bold)
-                      (agent-shell-dashboard-subtitle :foreground ,fg-dim)
-                      (agent-shell-dashboard-attention :foreground ,red-warmer :weight bold)
-                      (agent-shell-dashboard-heading-sessions :foreground ,blue-warmer :weight bold)
-                      (agent-shell-dashboard-heading-actions :foreground ,cyan-cooler :weight bold)
-                      (agent-shell-dashboard-heading-projects :foreground ,yellow-warmer :weight bold)
-                      (agent-shell-dashboard-key :foreground ,blue-warmer :weight bold)
-                      (agent-shell-dashboard-model :foreground ,magenta-cooler)
-                      (agent-shell-dashboard-dim :foreground ,fg-dim)
-                      (agent-shell-dashboard-quote :foreground ,fg-dim :slant italic)
-                      (agent-shell-dashboard-badge-done
-                       :foreground ,green-cooler :background ,bg-green-subtle
-                       :box (:line-width (1 . -1) :color ,green-cooler) :weight bold)
-                      (agent-shell-dashboard-badge-working
-                       :foreground ,yellow-warmer :background ,bg-yellow-subtle
-                       :box (:line-width (1 . -1) :color ,yellow-warmer) :weight bold)
-                      (agent-shell-dashboard-badge-waiting
-                       :foreground ,red-warmer :background ,bg-red-subtle
-                       :box (:line-width (1 . -1) :color ,red-warmer) :weight bold)
-                      (agent-shell-dashboard-badge-ready
-                       :foreground ,green-faint
-                       :box (:line-width (1 . -1) :color ,border))
-                      (agent-shell-dashboard-badge-killed
-                       :foreground ,red :background ,bg-red-subtle
-                       :box (:line-width (1 . -1) :color ,red) :weight bold)
-                      (agent-shell-dashboard-badge-wt
-                       :foreground ,cyan-cooler :background ,bg-cyan-subtle
-                       :box (:line-width (1 . -1) :color ,cyan-cooler) :weight bold)))
-          (face-spec-set (car fs) `((t ,@(cdr fs)))))))))
+      ;; Modus is optional at compile time.  Expand its macro only when loaded.
+      (eval
+       '(modus-themes-with-colors
+          (dolist (fs `((agent-shell-dashboard-banner :foreground ,blue-warmer :weight bold)
+                        (agent-shell-dashboard-subtitle :foreground ,fg-dim)
+                        (agent-shell-dashboard-attention :foreground ,red-warmer :weight bold)
+                        (agent-shell-dashboard-heading-sessions :foreground ,blue-warmer :weight bold)
+                        (agent-shell-dashboard-heading-actions :foreground ,cyan-cooler :weight bold)
+                        (agent-shell-dashboard-heading-projects :foreground ,yellow-warmer :weight bold)
+                        (agent-shell-dashboard-key :foreground ,blue-warmer :weight bold)
+                        (agent-shell-dashboard-model :foreground ,magenta-cooler)
+                        (agent-shell-dashboard-dim :foreground ,fg-dim)
+                        (agent-shell-dashboard-quote :foreground ,fg-dim :slant italic)
+                        (agent-shell-dashboard-badge-done
+                         :foreground ,green-cooler :background ,bg-green-subtle
+                         :box (:line-width (1 . -1) :color ,green-cooler) :weight bold)
+                        (agent-shell-dashboard-badge-working
+                         :foreground ,yellow-warmer :background ,bg-yellow-subtle
+                         :box (:line-width (1 . -1) :color ,yellow-warmer) :weight bold)
+                        (agent-shell-dashboard-badge-waiting
+                         :foreground ,red-warmer :background ,bg-red-subtle
+                         :box (:line-width (1 . -1) :color ,red-warmer) :weight bold)
+                        (agent-shell-dashboard-badge-ready
+                         :foreground ,green-faint
+                         :box (:line-width (1 . -1) :color ,border))
+                        (agent-shell-dashboard-badge-killed
+                         :foreground ,red :background ,bg-red-subtle
+                         :box (:line-width (1 . -1) :color ,red) :weight bold)
+                        (agent-shell-dashboard-badge-wt
+                         :foreground ,cyan-cooler :background ,bg-cyan-subtle
+                         :box (:line-width (1 . -1) :color ,cyan-cooler) :weight bold)))
+            (face-spec-set (car fs) `((t ,@(cdr fs))))))
+       t))))
 
 (add-hook 'enable-theme-functions #'agent-shell-dashboard--apply-theme-faces)
 (add-hook 'disable-theme-functions #'agent-shell-dashboard--apply-theme-faces)
