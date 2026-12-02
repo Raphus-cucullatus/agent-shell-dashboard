@@ -3,6 +3,8 @@
 (require 'ert)
 (require 'agent-shell-dashboard)
 
+(defvar projectile-known-projects nil)
+
 (defun agent-shell-dashboard-test--parse (text)
   "Parse TEXT in a temporary standard transcript directory."
   (let* ((root (make-temp-file "agent-shell-dashboard-test-" t))
@@ -93,6 +95,54 @@ model: \"example-model\"
     (should-not (agent-shell-dashboard-test--parse
                  (format "---\nsession_id: %s\n---\n" value)))))
 
+(ert-deftest agent-shell-dashboard-test-transcript-dirs ()
+  (let* ((root (file-truename (make-temp-file "agent-shell-dashboard-test-" t)))
+         (project (expand-file-name "known/" root))
+         (alias (expand-file-name "alias/" root))
+         (projectile (expand-file-name "projectile/" root))
+         (custom (expand-file-name "custom/" root))
+         (unregistered (expand-file-name "unregistered/" root))
+         (shell (generate-new-buffer " *dashboard-directory-test*"))
+         (remote-shell (generate-new-buffer " *dashboard-remote-directory-test*"))
+         (projectile-known-projects (list projectile)))
+    (unwind-protect
+        (progn
+          (dolist (dir (list (expand-file-name ".agent-shell/transcripts/" project)
+                             (expand-file-name ".agent-shell/transcripts/" projectile)
+                             (expand-file-name ".agent-shell/transcripts/" unregistered)
+                             custom))
+            (make-directory dir t))
+          (make-symbolic-link project (directory-file-name alias))
+          (with-current-buffer shell
+            (setq-local default-directory unregistered)
+            (setq-local agent-shell--transcript-file (expand-file-name "session.md" custom)))
+          (with-current-buffer remote-shell
+            (setq-local agent-shell--transcript-file "/ssh:test:/transcripts/session.md"))
+          (let ((directory-p (symbol-function 'file-directory-p)))
+            (cl-letf (((symbol-function 'project-known-project-roots)
+                       (lambda () (list project alias "/ssh:test:/project/"
+                                        (expand-file-name "missing/" root))))
+                      ((symbol-function 'agent-shell-dashboard--buffers)
+                       (lambda () (list shell remote-shell)))
+                      ((symbol-function 'file-directory-p)
+                       (lambda (dir)
+                         ;; Remote paths must be excluded before filesystem access.
+                         (should-not (file-remote-p dir))
+                         (funcall directory-p dir))))
+              (let ((from-project (let ((default-directory project))
+                                    (agent-shell-dashboard--transcript-dirs)))
+                    (from-unregistered (let ((default-directory unregistered))
+                                         (agent-shell-dashboard--transcript-dirs))))
+                (should (equal from-project from-unregistered))
+                (should (equal (sort from-project #'string<)
+                               (sort (list custom
+                                           (expand-file-name ".agent-shell/transcripts/" project)
+                                           (expand-file-name ".agent-shell/transcripts/" projectile))
+                                     #'string<)))))))
+      (kill-buffer shell)
+      (kill-buffer remote-shell)
+      (delete-directory root t))))
+
 (ert-deftest agent-shell-dashboard-test-missing-cwd ()
   (let* ((root (file-name-as-directory
                 (file-truename (make-temp-file "agent-shell-dashboard-test-" t))))
@@ -119,6 +169,54 @@ model: \"example-model\"
             (should (equal (plist-get (agent-shell-dashboard--parse-transcript path) :cwd)
                            "/tmp/explicit/"))))
       (delete-directory root t))))
+
+(ert-deftest agent-shell-dashboard-test-recent-discovery ()
+  (let* ((dir (make-temp-file "agent-shell-dashboard-test-" t))
+         (project-a (expand-file-name "a/" dir))
+         (project-b (expand-file-name "b/" dir))
+         (transcripts-a (expand-file-name ".agent-shell/transcripts/" project-a))
+         (transcripts-b (expand-file-name ".agent-shell/transcripts/" project-b))
+         (projectile-known-projects nil)
+         (live (make-hash-table :test 'equal))
+         (agent-shell-dashboard-recent-sessions-count 2))
+    (unwind-protect
+        (progn
+          (make-directory transcripts-a t)
+          (make-directory transcripts-b t)
+          ;; A resumed session can have several transcript files.  Keep only
+          ;; its newest file, and exclude live sessions before applying the cap.
+          (dolist (spec '(("oldest.md" "capped" 500 a)
+                          ("legacy.md" "legacy" 1000 a legacy)
+                          ("older.md" "resumed" 2000 a)
+                          ("newer.md" "resumed" 4000 b)
+                          ("live.md" "live" 5000 b)))
+            (let ((file (expand-file-name (nth 0 spec)
+                                          (if (eq (nth 3 spec) 'a)
+                                              transcripts-a transcripts-b))))
+              (with-temp-file file
+                (insert (if (nth 4 spec)
+                            (format "# Agent Shell Transcript\n\n**Session ID:** %s\n"
+                                    (nth 1 spec))
+                          (format "---\nsession_id: %s\n---\n\n# Agent Shell Transcript\n"
+                                  (json-encode-string (nth 1 spec))))))
+              (set-file-times file (seconds-to-time (nth 2 spec)))))
+          (puthash "live" t live)
+          (cl-letf (((symbol-function 'project-known-project-roots)
+                     (lambda () (list project-a project-b)))
+                    ((symbol-function 'agent-shell-dashboard--buffers) (lambda () nil))
+                    ((symbol-function 'agent-shell-dashboard--live-session-ids)
+                     (lambda () live)))
+            (let ((sessions (let ((default-directory project-a))
+                              (agent-shell-dashboard--recent-sessions-default))))
+              (should (equal sessions
+                             (let ((default-directory project-b))
+                               (agent-shell-dashboard--recent-sessions-default))))
+              (should (equal (mapcar (lambda (s) (plist-get s :id)) sessions)
+                             '("resumed" "legacy")))
+              (should (= (plist-get (car sessions) :time) 4000))
+              (should (equal (file-name-nondirectory
+                              (plist-get (car sessions) :file)) "newer.md")))))
+      (delete-directory dir t))))
 
 (ert-deftest agent-shell-dashboard-test-modus-after-compilation ()
   (let* ((colors '(blue-warmer fg-dim red-warmer cyan-cooler yellow-warmer

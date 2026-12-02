@@ -16,10 +16,17 @@ of doom-dashboard.
   `⚠ Waiting`, `✓ Ready`, `[WT]` worktree), directory, model, and last activity.
 - **Quick actions** — the keybinding menu.
 - **Recent sessions** — the latest _previous_ (closed) sessions, read from
-  agent-shell transcripts under recent projects, supporting both legacy
+  agent-shell transcripts across known projects, supporting both legacy
   Markdown headers and YAML front matter. `RET` reopens one. Max
   `agent-shell-dashboard-recent-sessions-count` (default 4).
 
+Recent sessions scan all `project.el` known projects, Projectile's known
+projects when loaded, and the actual transcript directories of live sessions.
+The list is independent of the directory where the dashboard was opened.
+Local directory aliases are deduplicated; remote and missing directories are
+skipped.  Projects are scanned directly for `.agent-shell/transcripts/*.md`;
+unregistered projects and arbitrary archive locations are not searched
+recursively.  Register projects through your project manager to include them.
 Transcript headers supply the resume working directory.  If it is missing,
 the standard `.agent-shell/transcripts/` layout supplies the root; files with
 no determinable working directory are skipped.
@@ -112,6 +119,7 @@ highlight alone).
 ## Dependencies
 
 Requires **Emacs 29.1+**. External dependency: **`agent-shell`**.
+Built-in `project.el` supplies the known project catalogue.
 Optional, auto-detected: `modus-themes`
 (faces recolor on theme toggle), `projectile` (widens the Recent sessions scan),
 `agent-shell-manager` (extra refresh trigger). A visible dashboard

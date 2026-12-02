@@ -60,7 +60,10 @@
 (require 'map)
 (require 'cl-lib)
 (require 'json)
+(require 'project)
 (require 'modus-themes nil t)
+
+(defvar projectile-known-projects)
 
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
@@ -108,8 +111,8 @@ settles, so continuous streaming does not re-render on every chunk."
 (defcustom agent-shell-dashboard-recent-sessions-count 4
   "Maximum number of recent (previous) agent-shell sessions to list.
 Sessions are discovered from agent-shell transcript files under each
-recent project's `.agent-shell/transcripts/' directory, newest first,
-excluding sessions that are already open."
+known project's `.agent-shell/transcripts/' directory and live transcript
+directories, newest first, excluding sessions that are already open."
   :type 'integer)
 
 (defcustom agent-shell-dashboard-recent-sessions-function
@@ -940,27 +943,29 @@ font; a leading and trailing space keep glyph and label off the border."
 ;; Sourced from agent-shell's own transcript files
 ;; (`<project>/.agent-shell/transcripts/*.md'), whose header records the
 ;; resumable Session ID, the Working Directory and the agent.  We scan the
-;; transcript dirs of recent projects (projectile when available, plus the
-;; working directories of live sessions), take the most-recently-modified
-;; files, parse only their headers, drop sessions already open, and keep the
+;; transcript dirs of all known projects (project.el and loaded Projectile),
+;; plus the actual transcript directories of live sessions.  Scan files newest
+;; first, parse only their headers, drop sessions already open, and keep the
 ;; newest N.  No dependency on any particular agent's on-disk session store.
 
 (defun agent-shell-dashboard--transcript-dirs ()
-  "Return existing `.agent-shell/transcripts' directories to scan.
-Drawn from recent projectile projects (when available), the working
-directories of live sessions, and `default-directory' — deduplicated."
-  (let ((roots '()))
-    (when (fboundp 'projectile-relevant-known-projects)
-      (setq roots (append roots
-                          (ignore-errors (projectile-relevant-known-projects)))))
+  "Return canonical local transcript directories across known projects.
+Use `project-known-project-roots', loaded Projectile's known projects,
+and actual live transcript locations.  Independent of `default-directory'."
+  (let* ((roots (append (project-known-project-roots)
+                        (when (boundp 'projectile-known-projects)
+                          projectile-known-projects)))
+         (dirs (mapcar (lambda (root)
+                         (expand-file-name ".agent-shell/transcripts/" root))
+                       (seq-remove #'file-remote-p roots))))
     (dolist (b (agent-shell-dashboard--buffers))
-      (push (agent-shell-dashboard--cwd b) roots))
-    (push default-directory roots)
+      (when-let* ((file (buffer-local-value 'agent-shell--transcript-file b)))
+        (push (file-name-directory file) dirs)))
     (thread-last
-      roots
-      (delq nil)
-      (mapcar (lambda (r) (expand-file-name ".agent-shell/transcripts/" r)))
-      (seq-filter #'file-directory-p)
+      dirs
+      (seq-filter (lambda (dir)
+                    (and (not (file-remote-p dir)) (file-directory-p dir))))
+      (mapcar (lambda (dir) (file-name-as-directory (file-truename dir))))
       (delete-dups))))
 
 (defun agent-shell-dashboard--transcript-files (dirs)
