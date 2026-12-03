@@ -40,8 +40,8 @@
 ;; commands.  Point them at your own commands to customise behaviour without
 ;; touching this file.  See the Customization section.
 ;;
-;; Refresh: on-demand (`g'), a single idle timer, and a debounced
-;; event refresh driven by agent output.  No animation.
+;; Refresh: on-demand (`g'), coalesced critical events, and cheap periodic
+;; checks while visible.  Low-priority fields refresh less often.
 ;;
 ;; Colors are pulled from the live modus palette (via
 ;; `modus-themes-with-colors') and re-applied on `enable-theme-functions',
@@ -89,24 +89,30 @@
   :type '(repeat string))
 
 (defcustom agent-shell-dashboard-idle-refresh-seconds 30
-  "Idle seconds after which a *visible* dashboard is refreshed.
-Set to nil to disable idle refreshing (use `g'/`r' to refresh manually)."
+  "Seconds between full refreshes of an otherwise unchanged visible dashboard.
+Updates low-priority fields such as models, usage, recent sessions and
+relative times.  This no longer requires Emacs to be idle.  Set to nil
+to disable these full refreshes; state changes and manual refresh still work."
   :type '(choice (const :tag "Disabled" nil) (integer :tag "Seconds")))
 
 (defcustom agent-shell-dashboard-event-refresh t
-  "When non-nil, refresh a visible dashboard shortly after agent activity.
-Hooks `agent-shell' transcript/manager updates so status transitions
-\(Working -> Done, a new Waiting permission) appear without waiting for the
-idle timer.  Refreshes are debounced by
-`agent-shell-dashboard-event-refresh-delay' so a burst of streaming output
-collapses into a single refresh."
+  "When non-nil, check a visible dashboard shortly after critical events.
+Events request a check of current core state rather than assigning a
+dashboard status.  Periodic state checks remain available when nil."
   :type 'boolean)
 
-(defcustom agent-shell-dashboard-event-refresh-delay 0.4
-  "Debounce delay, in seconds, for event-driven refreshes.
-A burst of activity within this window triggers a single refresh once it
-settles, so continuous streaming does not re-render on every chunk."
+(defcustom agent-shell-dashboard-event-refresh-delay 0.2
+  "Delay in seconds before an event-requested state check.
+Requests are coalesced without postponing an already scheduled check."
   :type 'number)
+
+(defcustom agent-shell-dashboard-refresh-check-seconds 1
+  "Seconds between cheap state checks while the dashboard is visible.
+Checks session membership, badges, names and working directories without
+reading transcripts.  Render only on change or when a full refresh is due.
+Set to nil to disable periodic checks.  Reload the dashboard to change an
+already running timer's interval."
+  :type '(choice (const :tag "Disabled" nil) number))
 
 (defcustom agent-shell-dashboard-recent-sessions-count 8
   "Maximum number of recent (previous) agent-shell sessions to list.
@@ -343,7 +349,7 @@ Red, matching how `agent-shell-manager' colors its \"Killed\" status.")
 
 ;;;; Data layer — read agent-shell state
 ;;
-;; Everything here uses `agent-shell' *core* public API only:
+;; Session state comes from `agent-shell' core:
 ;;   - `agent-shell-buffers'      — the live shells
 ;;   - `agent-shell-status'       — `busy' / `blocked' / `ready'
 ;;   - `agent-shell-get-model-name' — model display name from state
@@ -400,7 +406,13 @@ Missing values are displayed as \"—\"."
 ;; --- unseen / activity tracker (in-package; installed in the hooks section) ---
 
 (defvar agent-shell-dashboard--activity (make-hash-table :test 'eq)
-  "Hash of agent-shell buffer -> `float-time' of its last agent output.")
+  "Hash of shell buffer -> `float-time' of its last meaningful agent activity.
+Messages, thoughts, plans, tool activity and errors count; user input,
+transcript separators and configuration changes do not.")
+
+(defvar-local agent-shell-dashboard--subscription nil
+  "Core (STATE . TOKEN) for this shell's dashboard event subscription.
+Remember STATE so restarting a shell reattaches to its new state.")
 
 (defvar agent-shell-dashboard--unseen (make-hash-table :test 'eq)
   "Hash of sessions with output not yet presented in a visible window.
@@ -421,7 +433,15 @@ Also covers sessions already open when the dashboard is first loaded."
     (puthash buffer (cl-incf agent-shell-dashboard--next-session-order)
              agent-shell-dashboard--session-order))
   (with-current-buffer buffer
-    (add-hook 'kill-buffer-hook #'agent-shell-dashboard--forget-buffer nil t)))
+    (add-hook 'kill-buffer-hook #'agent-shell-dashboard--forget-buffer nil t)
+    (when (and (derived-mode-p 'agent-shell-mode)
+               (bound-and-true-p agent-shell--state)
+               (not (eq (car agent-shell-dashboard--subscription) agent-shell--state)))
+      (setq agent-shell-dashboard--subscription
+            (cons agent-shell--state
+                  (agent-shell-subscribe-to
+                   :shell-buffer buffer :on-event #'agent-shell-dashboard--on-event)))
+      (agent-shell-dashboard--schedule-refresh))))
 
 (defun agent-shell-dashboard--activity-of (buffer)
   "Return BUFFER's last-activity `float-time', or 0 when unknown."
@@ -643,7 +663,7 @@ message it actually describes."
                               (puthash buffer
                                        (cons msg-hash (car (split-string out "\n" t)))
                                        agent-shell-dashboard--summary-cache)
-                              (agent-shell-dashboard-refresh)))))))))
+                              (agent-shell-dashboard--maybe-refresh)))))))))
         (process-send-string proc prompt)
         (process-send-eof proc))
     ;; make-process (or the pipe) failed — don't leave the guard stuck.
@@ -1396,6 +1416,23 @@ re-sorting) and its line number as a fallback."
              (forward-line (1- (plist-get snapshot :line)))
              (point))))
 
+(defvar-local agent-shell-dashboard--render-snapshot nil
+  "Cheap session state represented by the last completed render.")
+
+(defvar-local agent-shell-dashboard--last-refresh-time nil
+  "Time of the last completed full render, or nil before the first render.")
+
+(defvar-local agent-shell-dashboard--was-visible nil
+  "Whether the dashboard was visible at its last check or window notification.")
+
+(defvar agent-shell-dashboard--check-timer nil
+  "Periodic timer for cheap state checks, including slow refresh deadlines.")
+
+(defvar agent-shell-dashboard--debounce-timer nil
+  "Pending event-requested check; further events leave its deadline intact.")
+
+(defvar agent-shell-dashboard--idle-timer)
+
 (defun agent-shell-dashboard-refresh ()
   "Rebuild the dashboard, keeping point on the same session when possible.
 Point is preserved per *window*, not just for the buffer: `erase-buffer'
@@ -1411,12 +1448,18 @@ re-sorting), falling back to the previous line number."
     (with-current-buffer buf
       (let* ((inhibit-read-only t)
              (windows (get-buffer-window-list buf nil 'visible))
+             (snapshot (agent-shell-dashboard--fast-snapshot))
              (buf-snap (agent-shell-dashboard--point-snapshot (point)))
              (win-snaps (mapcar (lambda (w)
                                   (cons w (agent-shell-dashboard--point-snapshot
                                            (window-point w))))
                                 windows)))
         (agent-shell-dashboard--render)
+        ;; Keep the pre-render state: if filesystem work yields to a core
+        ;; update during rendering, the next check must still notice it.
+        (setq agent-shell-dashboard--render-snapshot snapshot
+              agent-shell-dashboard--last-refresh-time (float-time)
+              agent-shell-dashboard--was-visible (not (null windows)))
         ;; Restore each window's point independently, then the buffer's own
         ;; point last (covers the no-window case and the selected window).
         (dolist (ws win-snaps)
@@ -1435,63 +1478,110 @@ re-sorting), falling back to the previous line number."
     (when (get-buffer-window buf 'visible)
       (agent-shell-dashboard-refresh))))
 
-(defvar agent-shell-dashboard--idle-timer nil
-  "The single idle timer used to refresh a visible dashboard.")
+(defun agent-shell-dashboard--fast-snapshot ()
+  "Return current cheap state, in stable session order.
+No transcript, history or model reads belong in this check."
+  (mapcar (lambda (buffer)
+            (list buffer (agent-shell-dashboard--category buffer)
+                  (buffer-name buffer) (agent-shell-dashboard--cwd buffer)))
+          (agent-shell-dashboard--sorted-sessions (agent-shell-dashboard--buffers))))
 
-(defun agent-shell-dashboard--ensure-idle-timer ()
-  "Start the idle refresh timer if configured and not already running."
-  (when (and agent-shell-dashboard-idle-refresh-seconds
-             (null agent-shell-dashboard--idle-timer))
-    (setq agent-shell-dashboard--idle-timer
-          (run-with-idle-timer agent-shell-dashboard-idle-refresh-seconds t
-                               #'agent-shell-dashboard--maybe-refresh))))
+(defun agent-shell-dashboard--check (&optional force)
+  "Reconcile a visible dashboard with current core state.
+FORCE requests a full render even when cheap state is unchanged."
+  (when-let* ((buffer (agent-shell-dashboard--get-buffer)))
+    (with-current-buffer buffer
+      (if (not (get-buffer-window buffer 'visible))
+          (setq agent-shell-dashboard--was-visible nil)
+        (let ((snapshot (agent-shell-dashboard--fast-snapshot)))
+          (when (or force
+                    (not agent-shell-dashboard--was-visible)
+                    (null agent-shell-dashboard--last-refresh-time)
+                    (not (equal snapshot agent-shell-dashboard--render-snapshot))
+                    (and agent-shell-dashboard-idle-refresh-seconds
+                         (>= (- (float-time) agent-shell-dashboard--last-refresh-time)
+                             agent-shell-dashboard-idle-refresh-seconds)))
+            (agent-shell-dashboard-refresh)))))))
 
-(defun agent-shell-dashboard--cancel-idle-timer ()
-  "Cancel the idle refresh timer."
-  (when agent-shell-dashboard--idle-timer
-    (cancel-timer agent-shell-dashboard--idle-timer)
-    (setq agent-shell-dashboard--idle-timer nil)))
+(defun agent-shell-dashboard--ensure-check-timer ()
+  "Install owner cleanup and start the periodic timer when configured."
+  (when-let* ((buffer (agent-shell-dashboard--get-buffer)))
+    ;; Reloading does not rerun the major mode of an existing dashboard.
+    (with-current-buffer buffer
+      (add-hook 'kill-buffer-hook #'agent-shell-dashboard--cancel-refresh-timers nil t))
+    (when (and agent-shell-dashboard-refresh-check-seconds
+               (not (timerp agent-shell-dashboard--check-timer)))
+      (setq agent-shell-dashboard--check-timer
+            (run-with-timer agent-shell-dashboard-refresh-check-seconds
+                            agent-shell-dashboard-refresh-check-seconds
+                            #'agent-shell-dashboard--check)))))
 
-;;;; Event-driven refresh (debounced)
-;;
-;; `agent-shell' calls `agent-shell--append-transcript' on every agent output
-;; chunk and `agent-shell-manager-refresh' on status transitions.  We advise
-;; both to schedule a debounced refresh, so a *visible* dashboard tracks live
-;; activity without polling.  The debounce means a stream of chunks collapses
-;; into one refresh once output settles (typically when the turn ends or a
-;; permission request appears), avoiding per-token re-renders and flicker.
+(defun agent-shell-dashboard--cancel-refresh-timers ()
+  "Cancel dashboard timers, including the idle timer from older versions."
+  (dolist (timer (list agent-shell-dashboard--check-timer
+                       agent-shell-dashboard--debounce-timer
+                       (bound-and-true-p agent-shell-dashboard--idle-timer)))
+    (when (timerp timer) (cancel-timer timer)))
+  (setq agent-shell-dashboard--check-timer nil
+        agent-shell-dashboard--debounce-timer nil
+        agent-shell-dashboard--idle-timer nil))
 
-(defvar agent-shell-dashboard--debounce-timer nil
-  "One-shot timer coalescing event-driven refreshes.")
+(defun agent-shell-dashboard--run-scheduled-check ()
+  "Release the pending request before checking the current dashboard state."
+  (setq agent-shell-dashboard--debounce-timer nil)
+  (agent-shell-dashboard--check))
 
 (defun agent-shell-dashboard--schedule-refresh (&rest _)
-  "Schedule a debounced dashboard refresh in response to agent activity.
-No-op unless `agent-shell-dashboard-event-refresh' is enabled and a
-dashboard buffer exists.  Accepts and ignores any advice arguments."
+  "Request one state check without moving an existing request's deadline."
   (when (and agent-shell-dashboard-event-refresh
-             (agent-shell-dashboard--get-buffer))
-    (when (timerp agent-shell-dashboard--debounce-timer)
-      (cancel-timer agent-shell-dashboard--debounce-timer))
+             (agent-shell-dashboard--get-buffer)
+             (not (timerp agent-shell-dashboard--debounce-timer)))
     (setq agent-shell-dashboard--debounce-timer
           (run-with-timer agent-shell-dashboard-event-refresh-delay nil
-                          #'agent-shell-dashboard--maybe-refresh))))
+                          #'agent-shell-dashboard--run-scheduled-check))))
+
+(defun agent-shell-dashboard--on-event (event)
+  "Track content and request a check for relevant core EVENTs.
+The callback runs in the shell buffer.  Critical events are hints to read
+current state after the callback; queued prompts may already be running."
+  (let ((type (map-elt event :event)))
+    (when (memq type '(agent-message-chunk tool-call-update error))
+      (agent-shell-dashboard--record-activity))
+    (when (memq type '(input-submitted permission-request permission-response
+                       turn-complete error init-finished session-restored clean-up))
+      (agent-shell-dashboard--schedule-refresh))))
+
+(defun agent-shell-dashboard--track-notification (original &rest args)
+  "Supply content signals absent from core's public events.
+Track rendered thought and plan notifications after ORIGINAL returns.
+Pending-restore accumulation does not present content and must not count."
+  (let* ((state (plist-get args :state))
+         (notification (plist-get args :acp-notification))
+         (content (and (not (map-elt state :pending-restore))
+                       (equal (map-elt notification 'method) "session/update")
+                       (member (map-nested-elt notification '(params update sessionUpdate))
+                               '("agent_thought_chunk" "plan")))))
+    (prog1 (apply original args)
+      (when (and content (buffer-live-p (map-elt state :buffer)))
+        (with-current-buffer (map-elt state :buffer)
+          (agent-shell-dashboard--record-activity))))))
 
 ;; --- activity / unseen tracker ---
-;; `agent-shell--append-transcript' is called with the shell buffer current on
-;; every agent output chunk (the only activity signal agent-shell exposes).
 ;; Both output and window-state changes use visibility as the seen criterion.
 ;; Opening a session is not itself an acknowledgement: the buffer must
 ;; actually be displayed, including after a deferred restore.
 
 (defun agent-shell-dashboard--record-activity (&rest _)
   "Stamp the current agent-shell buffer's activity time; flag unseen if hidden."
-  (let ((buf (current-buffer)))
+  (let* ((buf (current-buffer))
+         (unseen (agent-shell-dashboard--unseen-p buf)))
     (when (buffer-live-p buf)
       (puthash buf (float-time) agent-shell-dashboard--activity)
       (if (agent-shell-dashboard--visible-p buf)
-          (when (agent-shell-dashboard--mark-seen buf)
-            (agent-shell-dashboard--maybe-refresh))
-        (puthash buf t agent-shell-dashboard--unseen)))))
+          (agent-shell-dashboard--mark-seen buf)
+        (puthash buf t agent-shell-dashboard--unseen))
+      (unless (eq unseen (agent-shell-dashboard--unseen-p buf))
+        (agent-shell-dashboard--schedule-refresh)))))
 
 (defun agent-shell-dashboard--track-seen (&optional _frame)
   "Clear unseen flags for sessions now displayed in visible frames.
@@ -1505,43 +1595,54 @@ dashboard immediately when any flag changes."
                  (agent-shell-dashboard--mark-seen buffer)
                  (setq changed t)))
              agent-shell-dashboard--unseen)
-    (when changed
-      (agent-shell-dashboard--maybe-refresh))))
+    (when-let* ((dashboard (agent-shell-dashboard--get-buffer)))
+      (with-current-buffer dashboard
+        (let ((visible (get-buffer-window dashboard 'visible)))
+          (when visible (agent-shell-dashboard--ensure-check-timer))
+          (when (and visible (or changed (not agent-shell-dashboard--was-visible)))
+            (agent-shell-dashboard-refresh))
+          (setq agent-shell-dashboard--was-visible (not (null visible))))))))
 
 (defun agent-shell-dashboard--forget-buffer ()
   "Drop the current buffer from the tracker hashes (on kill)."
+  (when (and agent-shell-dashboard--subscription
+             (eq (car agent-shell-dashboard--subscription)
+                 (bound-and-true-p agent-shell--state)))
+    (agent-shell-unsubscribe :subscription (cdr agent-shell-dashboard--subscription)))
+  (setq agent-shell-dashboard--subscription nil)
   (agent-shell-dashboard--mark-seen (current-buffer))
   (remhash (current-buffer) agent-shell-dashboard--activity)
-  (remhash (current-buffer) agent-shell-dashboard--session-order))
+  (remhash (current-buffer) agent-shell-dashboard--session-order)
+  (agent-shell-dashboard--schedule-refresh))
 
 (defun agent-shell-dashboard--register-tracker ()
   "Register buffer-local kill cleanup for the current agent-shell buffer."
   (agent-shell-dashboard--register-session (current-buffer)))
 
 (defun agent-shell-dashboard--install-hooks ()
-  "Advise `agent-shell' activity functions and install the tracker.
+  "Install event and content tracking, removing obsolete refresh advice.
 Idempotent — `advice-add'/`add-hook' dedup by symbol, so re-evaluating this
 file does not stack anything."
   (when (fboundp 'agent-shell--append-transcript)
-    (advice-add 'agent-shell--append-transcript :after
-                #'agent-shell-dashboard--record-activity)
-    (advice-add 'agent-shell--append-transcript :after
-                #'agent-shell-dashboard--schedule-refresh))
-  ;; Optional: if the third-party manager is present, its refresh also marks
-  ;; status transitions (e.g. a new permission prompt) worth reflecting.
+    (advice-remove 'agent-shell--append-transcript #'agent-shell-dashboard--record-activity)
+    (advice-remove 'agent-shell--append-transcript #'agent-shell-dashboard--schedule-refresh))
   (when (fboundp 'agent-shell-manager-refresh)
-    (advice-add 'agent-shell-manager-refresh :after
-                #'agent-shell-dashboard--schedule-refresh))
+    (advice-remove 'agent-shell-manager-refresh #'agent-shell-dashboard--schedule-refresh))
+  (advice-add 'agent-shell--on-notification :around #'agent-shell-dashboard--track-notification)
   ;; Remove the old registration when reloading an existing dashboard.
   (remove-hook 'window-selection-change-functions #'agent-shell-dashboard--track-seen)
   (add-hook 'window-state-change-functions #'agent-shell-dashboard--track-seen)
-  (add-hook 'agent-shell-mode-hook #'agent-shell-dashboard--register-tracker))
+  (add-hook 'agent-shell-mode-hook #'agent-shell-dashboard--register-tracker)
+  (dolist (buffer (agent-shell-dashboard--buffers))
+    (agent-shell-dashboard--register-session buffer)))
 
 ;; agent-shell is a hard `require' at the top, so it is already loaded here;
 ;; the `with-eval-after-load' is belt-and-suspenders for lazy load orders.
 (with-eval-after-load 'agent-shell
   (agent-shell-dashboard--install-hooks))
 (agent-shell-dashboard--install-hooks)
+(agent-shell-dashboard--cancel-refresh-timers)
+(agent-shell-dashboard--ensure-check-timer)
 
 ;;;; Navigation & actions
 
@@ -1867,7 +1968,8 @@ live buffer.  Refreshes afterwards so the reopened session appears."
   ;; highlight; the cursor (customizable, discreet hbar) marks exact point.
   (hl-line-mode 1)
   (setq-local revert-buffer-function
-              (lambda (&rest _) (agent-shell-dashboard-refresh))))
+              (lambda (&rest _) (agent-shell-dashboard-refresh)))
+  (add-hook 'kill-buffer-hook #'agent-shell-dashboard--cancel-refresh-timers nil t))
 
 ;; `define-derived-mode' + `defvar-keymap' only wire Emacs-state bindings.
 ;; Doom runs Evil, whose normal state shadows most of these letters, so the
@@ -1908,20 +2010,17 @@ Suitable as an `initial-buffer-choice'."
     (with-current-buffer buf
       (unless (derived-mode-p 'agent-shell-dashboard-mode)
         (agent-shell-dashboard-mode)))
-    ;; Returning to an existing dashboard: re-render but keep point on the
-    ;; same session row (via refresh's identity restore).  Only a freshly
-    ;; created dashboard renders from scratch and jumps to the first row.
-    (if existing
-        (agent-shell-dashboard-refresh)
+    ;; Display first so rendering uses the actual window width and records
+    ;; its visible state.  All full renders update the comparison snapshot.
+    (when (called-interactively-p 'interactive)
+      (pop-to-buffer-same-window buf))
+    (agent-shell-dashboard-refresh)
+    (unless existing
       (with-current-buffer buf
-        (let ((inhibit-read-only t))
-          (agent-shell-dashboard--render))
         ;; Land on the first session row so the row highlight starts
         ;; somewhere useful rather than on the banner.
         (agent-shell-dashboard--goto-first-row)))
-    (agent-shell-dashboard--ensure-idle-timer)
-    (when (called-interactively-p 'interactive)
-      (pop-to-buffer-same-window buf))
+    (agent-shell-dashboard--ensure-check-timer)
     buf))
 
 ;;;; Theme layer — recolor faces from the live modus palette

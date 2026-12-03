@@ -150,9 +150,33 @@ explicit cwd startup API used to restore a session in its recorded directory.
 Pixel fitting includes buffer-local face remappings on Emacs 31+.
 Built-in `project.el` supplies the known project catalogue.
 Optional, auto-detected: `modus-themes`
-(faces recolor on theme toggle), `projectile` (widens the Recent sessions scan),
-`agent-shell-manager` (extra refresh trigger). A visible dashboard
-refreshes on demand (`g`), on an idle timer, and (debounced) on agent activity.
+(faces recolor on theme toggle), `projectile` (widens the Recent sessions scan).
+
+A visible dashboard uses core state as its source of truth. Critical events
+such as turn completion, permission requests and responses, input submission,
+and errors request a check after `agent-shell-dashboard-event-refresh-delay`
+(default 0.2 seconds). Further requests do not postpone that check, so one
+streaming session cannot hold back another session's completed status. The
+check reads current state rather than assuming the event's final status;
+a completed turn may already have started its next queued prompt.
+
+`agent-shell-dashboard-refresh-check-seconds` (default 1 second) provides
+periodic checks of session membership, status, names and directories. These
+checks read memory and process state, without transcript or history scans.
+An unchanged check does not redraw. Models, usage, Thought, Recent sessions,
+and relative times refresh on the next full render, or after
+`agent-shell-dashboard-idle-refresh-seconds` (default 30 seconds). Despite
+its historical name, this interval no longer requires Emacs to be idle.
+Setting it to nil disables only these low-priority full refreshes. Setting
+the check interval to nil disables periodic checks; turning off
+`agent-shell-dashboard-event-refresh` disables event-requested checks.
+Manual `g` always refreshes all fields.
+
+Automatic checks skip hidden dashboards, and summary jobs do not redraw them.
+Showing the dashboard again,
+including by ordinary buffer switching, forces a full refresh. Timers are
+cancelled when its buffer is killed. Session content tracking remains active
+while the dashboard is hidden, and reconnects when a shell restarts.
 
 `Done` means a session is ready and has output produced while both its shell
 and viewport buffers were hidden. Displaying either buffer in any window on
@@ -160,20 +184,26 @@ a visible frame clears its unseen flag and immediately updates a visible
 dashboard. This includes same-window opening, other-window opening,
 previewing, ordinary Emacs buffer switching, and viewport viewing or editing;
 focus is not required.
-Output received while either buffer is visible also counts as seen.
+Content received while either buffer is visible also counts as seen.
+Messages, tool activity and session errors are tracked from core events.
+Thoughts and plans use a small notification adapter because core does not
+expose separate public events for them; pending-restore accumulation is
+excluded. User input, configuration updates and transcript separators do
+not set unseen or update Activity. Activity means the time of the last
+meaningful agent activity, rather than the last transcript write.
 Visibility checks only inspect existing viewports and never create one.
 Hiding a session does not make it unseen again unless it receives new output.
 This is a visibility convention, not proof that the latest reply was read:
 a window scrolled to older content still counts. Permission requests remain
 in Needs you until the session is no longer blocked. Clearing an unseen
-flag updates a visible dashboard even when event or idle refreshing is
+flag updates a visible dashboard even when event or periodic refreshing is
 disabled.
 
 ## Tests
 
 With `agent-shell` installed in your Emacs package directory, run the
-transcript parsing, recent-session discovery, display, visibility tracking,
-and resume tests with:
+transcript parsing, recent-session discovery, display, visibility and content
+tracking, refresh scheduling, lifecycle, and resume tests with:
 
 ```sh
 emacs --batch -Q \
@@ -183,9 +213,11 @@ emacs --batch -Q \
 
 For automatic redisplay-hook coverage, load the same test file in an
 interactive Emacs and run `M-x ert` with
-`agent-shell-dashboard-test-seen-after-display`. Batch mode dispatches the
-installed window-state hook explicitly; interactive mode lets redisplay
-invoke it after each display operation.
+`agent-shell-dashboard-test-seen-after-display` and
+`agent-shell-dashboard-test-hidden-check-and-ordinary-redisplay`. Batch mode
+dispatches the installed window-state hook explicitly; interactive mode lets
+redisplay invoke it after each display operation. Timer tests also exercise
+completion during another session's stream and the periodic fallback.
 
 ## License
 

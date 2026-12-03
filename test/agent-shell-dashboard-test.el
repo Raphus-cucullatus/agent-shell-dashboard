@@ -745,6 +745,7 @@ model: \"example-model\"
            (agent-shell-dashboard--session-order (make-hash-table :test 'eq))
            (agent-shell-dashboard--next-session-order 0)
            (agent-shell-dashboard-idle-refresh-seconds nil)
+           (agent-shell-dashboard-refresh-check-seconds nil)
            (agent-shell-dashboard-event-refresh nil)
            (agent-shell-dashboard-recent-sessions-function (lambda () nil)))
       (unwind-protect
@@ -801,7 +802,7 @@ model: \"example-model\"
            (agent-shell-dashboard--activity (make-hash-table :test 'eq))
            (refreshes 0))
       (unwind-protect
-          (cl-letf (((symbol-function 'agent-shell-dashboard--maybe-refresh)
+          (cl-letf (((symbol-function 'agent-shell-dashboard--schedule-refresh)
                      (lambda () (setq refreshes (1+ refreshes)))))
             (save-window-excursion
               (delete-other-windows)
@@ -809,26 +810,28 @@ model: \"example-model\"
               (with-current-buffer target (agent-shell-dashboard--record-activity))
               (should (agent-shell-dashboard--unseen-p target))
               (should (> (agent-shell-dashboard--activity-of target) 0))
+              (should (= refreshes 1))
               ;; Output in an unselected visible window clears a stale flag.
               (let ((window (split-window-right)))
                 (set-window-buffer window (or viewport target))
                 (when viewport (should-not (get-buffer-window target 'visible)))
                 (with-current-buffer target (agent-shell-dashboard--record-activity))
                 (should-not (agent-shell-dashboard--unseen-p target))
-                (should (= refreshes 1))
+                (should (= refreshes 2))
                 (with-current-buffer target (agent-shell-dashboard--record-activity))
                 (agent-shell-dashboard--track-seen (selected-frame))
-                (should (= refreshes 1))
+                (should (= refreshes 2))
                 ;; Merely hiding the buffer does not create unseen output.
                 (set-window-buffer window spare)
                 (agent-shell-dashboard--track-seen (selected-frame))
                 (should-not (agent-shell-dashboard--unseen-p target))
                 (with-current-buffer target (agent-shell-dashboard--record-activity))
                 (should (agent-shell-dashboard--unseen-p target))
+                (should (= refreshes 3))
                 ;; Current-buffer alone is never evidence of visibility.
                 (with-current-buffer target (agent-shell-dashboard--track-seen (selected-frame)))
                 (should (agent-shell-dashboard--unseen-p target))
-                (should (= refreshes 1)))))
+                (should (= refreshes 3)))))
         (mapc #'kill-buffer (delq nil (list viewport target spare)))))))
 
 (ert-deftest agent-shell-dashboard-test-visibility-does-not-create-viewport ()
@@ -860,9 +863,9 @@ model: \"example-model\"
                 (agent-shell-dashboard--track-seen (selected-frame))
                 (should-not (agent-shell-dashboard--unseen-p target))
                 (should (eq (agent-shell-dashboard--category target) 'waiting))
-                (should (= refreshes 1))
+                (should (= refreshes 0))
                 (agent-shell-dashboard--track-seen (selected-frame))
-                (should (= refreshes 1))))
+                (should (= refreshes 0))))
           (when viewport (kill-buffer viewport)))))))
 
 (ert-deftest agent-shell-dashboard-test-seen-hook-registration ()
@@ -872,5 +875,357 @@ model: \"example-model\"
     (dotimes (_ 2) (agent-shell-dashboard--install-hooks))
     (should (equal window-state-change-functions (list #'agent-shell-dashboard--track-seen)))
     (should-not (memq #'agent-shell-dashboard--track-seen window-selection-change-functions))))
+
+(defun agent-shell-dashboard-test--shell (name)
+  "Make an isolated core session with a live pipe and no external agent."
+  (let ((buffer (generate-new-buffer name)))
+    (with-current-buffer buffer
+      (setq-local major-mode 'agent-shell-mode
+                  shell-maker--config (make-shell-maker-config :name "Agent")
+                  shell-maker--busy nil
+                  agent-shell--state (agent-shell--make-state :buffer buffer)
+                  default-directory temporary-file-directory)
+      (map-put! (map-elt agent-shell--state :session) :id name)
+      (make-pipe-process :name name :buffer buffer :noquery t)
+      (agent-shell-dashboard--register-session buffer))
+    buffer))
+
+(defmacro agent-shell-dashboard-test--with-sessions (&rest body)
+  "Run BODY with real core sessions TARGET and OTHER and a visible DASHBOARD."
+  (declare (indent 0) (debug t))
+  `(let* ((dashboard (generate-new-buffer " *sync-dashboard*"))
+          (agent-shell-dashboard-buffer-name (buffer-name dashboard))
+          (agent-shell-dashboard--unseen (make-hash-table :test 'eq))
+          (agent-shell-dashboard--activity (make-hash-table :test 'eq))
+          (agent-shell-dashboard--session-order (make-hash-table :test 'eq))
+          (agent-shell-dashboard--next-session-order 0)
+          (agent-shell-dashboard--check-timer nil)
+          (agent-shell-dashboard--debounce-timer nil)
+          (agent-shell-dashboard-event-refresh t)
+          (agent-shell-dashboard-event-refresh-delay 0.01)
+          (agent-shell-dashboard-refresh-check-seconds nil)
+          (agent-shell-dashboard-idle-refresh-seconds 30)
+          (agent-shell-dashboard-recent-sessions-function (lambda () nil))
+          (case-fold-search nil)
+          (agent-shell-inhibit-system-sleep nil)
+          (target (agent-shell-dashboard-test--shell " *sync-target*"))
+          (other (agent-shell-dashboard-test--shell " *sync-other*")))
+     (unwind-protect
+         (cl-letf (((symbol-function 'agent-shell-dashboard--last-agent-message) (lambda (_) nil))
+                   ((symbol-function 'agent-shell-dashboard--linked-worktree-p) (lambda (_) nil))
+                   ((symbol-function 'agent-shell--update-fragment) (lambda (&rest _) nil))
+                   ((symbol-function 'agent-shell--update-streamed-fragment) (lambda (&rest _) nil))
+                   ((symbol-function 'agent-shell--delete-fragment) (lambda (&rest _) nil))
+                   ((symbol-function 'agent-shell--update-header-and-mode-line) (lambda () nil))
+                   ((symbol-function 'agent-shell--make-diff-infos) (lambda (&rest _) nil))
+                   ((symbol-function 'agent-shell--make-tool-call-permission-text) (lambda (&rest _) "Allow?"))
+                   ((symbol-function 'agent-shell-jump-to-latest-permission-button-row) (lambda () nil))
+                   ((symbol-function 'agent-shell--start-idle-timer) (lambda (&rest _) nil))
+                   ((symbol-function 'acp-send-response) (lambda (&rest _) nil)))
+           (save-window-excursion
+             (delete-other-windows)
+             (switch-to-buffer dashboard)
+             (agent-shell-dashboard-mode)
+             (agent-shell-dashboard-refresh)
+             (agent-shell-dashboard--cancel-refresh-timers)
+             ,@body))
+       (agent-shell-dashboard--cancel-refresh-timers)
+       (dolist (buffer (list target other dashboard))
+         (when (buffer-live-p buffer) (kill-buffer buffer)))
+       (agent-shell-dashboard--cancel-refresh-timers))))
+
+(defun agent-shell-dashboard-test--deliver-check ()
+  "Deliver the pending event check without leaving a second timer queued."
+  (when (timerp agent-shell-dashboard--debounce-timer)
+    (cancel-timer agent-shell-dashboard--debounce-timer))
+  (agent-shell-dashboard--run-scheduled-check))
+
+(ert-deftest agent-shell-dashboard-test-turn-complete-checks-current-state ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (setq shell-maker--busy t)
+      (agent-shell--emit-event :event 'agent-message-chunk))
+    (agent-shell-dashboard-test--deliver-check)
+    (should (= (agent-shell-dashboard-test--row-count dashboard target) 1))
+    (with-current-buffer target
+      (cl-letf (((symbol-function 'shell-maker--write-reply) (lambda (&rest _) nil)))
+        (let ((shell-maker-finish-output-hook nil))
+          (shell-maker-finish-output :config shell-maker--config :success nil)))
+      (agent-shell--emit-event :event 'turn-complete))
+    (should (timerp agent-shell-dashboard--debounce-timer))
+    (agent-shell-dashboard-test--deliver-check)
+    (should (eq (agent-shell-dashboard--category target) 'done))
+    (should (= (agent-shell-dashboard-test--row-count dashboard target) 2))
+    ;; The same completion event may immediately start a queued prompt.
+    (with-current-buffer target
+      (agent-shell--emit-event :event 'turn-complete)
+      (setq shell-maker--busy t))
+    (agent-shell-dashboard-test--deliver-check)
+    (should (eq (agent-shell-dashboard--category target) 'working))
+    (should (= (agent-shell-dashboard-test--row-count dashboard target) 1))))
+
+(ert-deftest agent-shell-dashboard-test-permission-events-refresh-both-directions ()
+  (agent-shell-dashboard-test--with-sessions
+    (let ((agent-shell-permission-responder-function nil))
+      (with-current-buffer target (setq shell-maker--busy t))
+      (agent-shell-dashboard--check)
+      (with-current-buffer target
+        (agent-shell--on-request
+         :state agent-shell--state
+         :acp-request '((id . 1) (method . "session/request_permission")
+                        (params . ((toolCall . ((toolCallId . "tool") (title . "Command")
+                                               (kind . "execute") (status . "pending")))
+                                   (options . [((optionId . "allow") (name . "Allow")
+                                                (kind . "allow_once"))]))))))
+      (agent-shell-dashboard-test--deliver-check)
+      (should (eq (agent-shell-dashboard--category target) 'waiting))
+      (should (= (agent-shell-dashboard-test--row-count dashboard target) 2))
+      (with-current-buffer target
+        (agent-shell--send-permission-response
+         :client nil :state agent-shell--state :request-id 1 :tool-call-id "tool" :option-id "allow"))
+      (agent-shell-dashboard-test--deliver-check)
+      (should (eq (agent-shell-dashboard--category target) 'working))
+      (should (= (agent-shell-dashboard-test--row-count dashboard target) 1)))))
+
+(ert-deftest agent-shell-dashboard-test-slow-metadata-and-manual-refresh ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (map-put! (map-elt agent-shell--state :session) :models
+                '(((:model-id . "old") (:name . "Old")) ((:model-id . "new") (:name . "New"))))
+      (map-put! (map-elt agent-shell--state :session) :model-id "old"))
+    (agent-shell-dashboard-refresh)
+    (let ((before (buffer-string)))
+      (with-current-buffer target
+        (cl-letf (((symbol-function 'agent-shell--send-request)
+                   (lambda (&rest args) (funcall (plist-get args :on-success) nil))))
+          (agent-shell--config-option-set-model-id :model-id "new"))
+        (agent-shell--on-notification
+         :state agent-shell--state
+         :acp-notification '((method . "session/update")
+                             (params . ((update . ((sessionUpdate . "usage_update")
+                                                   (used . 2000) (size . 16000)))))))
+        (agent-shell--on-notification
+         :state agent-shell--state
+         :acp-notification '((method . "session/update")
+                             (params . ((update . ((sessionUpdate . "config_option_update")
+                                                   (configOptions . [((id . "reasoning") (category . "thought_level")
+                                                                      (type . "select") (currentValue . "high")
+                                                                      (options . [((value . "high") (name . "High"))]))]))))))))
+      (should-not (agent-shell-dashboard--unseen-p target))
+      (agent-shell-dashboard--check)
+      (should (equal before (buffer-string)))
+      (setq agent-shell-dashboard--last-refresh-time (- (float-time) 31))
+      (agent-shell-dashboard--check)
+      (should (string-match-p "New" (buffer-string)))
+      (should (string-match-p "2k/16k" (buffer-string)))
+      (should (string-match-p "High" (buffer-string)))
+      (with-current-buffer target
+        (map-put! (map-elt agent-shell--state :session) :model-id "old"))
+      ;; Manual g bypasses the slow-field deadline.
+      (call-interactively (key-binding (kbd "g")))
+      (should (string-match-p "Old" (buffer-string))))))
+
+(ert-deftest agent-shell-dashboard-test-membership-and-process-death ()
+  (agent-shell-dashboard-test--with-sessions
+    (let ((new (agent-shell-dashboard-test--shell " *sync-new*")))
+      (unwind-protect
+          (progn
+            (should (= (agent-shell-dashboard-test--row-count dashboard new) 0))
+            (agent-shell-dashboard-test--deliver-check)
+            (should (= (agent-shell-dashboard-test--row-count dashboard new) 1))
+            (kill-buffer new)
+            (agent-shell-dashboard-test--deliver-check)
+            (should (= (agent-shell-dashboard-test--row-count dashboard new) 0)))
+        (when (buffer-live-p new) (kill-buffer new))))
+    (delete-process (get-buffer-process target))
+    (should (eq (agent-shell-dashboard--category target) 'killed))
+    (should-not (string-match-p "Killed" (buffer-string)))
+    ;; No process event is required for the periodic fallback.
+    (agent-shell-dashboard--check)
+    (should (string-match-p "Killed" (buffer-string)))))
+
+(ert-deftest agent-shell-dashboard-test-unchanged-check-does-no-expensive-work ()
+  (agent-shell-dashboard-test--with-sessions
+    (cl-letf (((symbol-function 'agent-shell-dashboard--render) (lambda () (ert-fail "Unexpected render")))
+              ((symbol-function 'agent-shell-dashboard--model-columns) (lambda (_) (ert-fail "Model read")))
+              ((symbol-function 'insert-file-contents) (lambda (&rest _) (ert-fail "Transcript read")))
+              ((symbol-function 'directory-files) (lambda (&rest _) (ert-fail "History scan"))))
+      (dotimes (_ 20) (agent-shell-dashboard--check)))))
+
+(ert-deftest agent-shell-dashboard-test-hidden-check-and-ordinary-redisplay ()
+  (agent-shell-dashboard-test--with-sessions
+    (let ((before (buffer-string)))
+      (switch-to-buffer "*scratch*")
+      (with-current-buffer target
+        (agent-shell--emit-event :event 'agent-message-chunk))
+      (cl-letf (((symbol-function 'agent-shell-dashboard--fast-snapshot)
+                 (lambda () (ert-fail "Checked hidden dashboard"))))
+        (agent-shell-dashboard-test--deliver-check))
+      (should (equal before (with-current-buffer dashboard (buffer-string))))
+      (switch-to-buffer dashboard)
+      (if noninteractive
+          (run-hook-with-args 'window-state-change-functions (selected-frame))
+        (sit-for 0.05))
+      (should (= (agent-shell-dashboard-test--row-count dashboard target) 2)))))
+
+(ert-deftest agent-shell-dashboard-test-content-events-exclude-input-and-separators ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (agent-shell--append-transcript :text "## User\n\nInput\n" :file-path nil)
+      (agent-shell--append-transcript :text "\n\n" :file-path nil)
+      (dolist (event '(input-submitted usage-update config-option-update permission-response turn-complete))
+        (agent-shell--emit-event :event event))
+      (should-not (agent-shell-dashboard--unseen-p target))
+      (should (= (agent-shell-dashboard--activity-of target) 0))
+      (dolist (event '(agent-message-chunk tool-call-update error))
+        (remhash target agent-shell-dashboard--unseen)
+        (agent-shell--emit-event :event event)
+        (should (agent-shell-dashboard--unseen-p target))
+        (should (> (agent-shell-dashboard--activity-of target) 0))))))
+
+(ert-deftest agent-shell-dashboard-test-thought-plan-adapter-and-pending-restore ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (dolist (type '("agent_thought_chunk" "plan" "user_message_chunk" "usage_update"))
+        (dolist (pending '(nil t))
+          (remhash target agent-shell-dashboard--unseen)
+          (remhash target agent-shell-dashboard--activity)
+          (map-put! agent-shell--state :pending-restore pending)
+          (let ((calls 0))
+            (should (eq (agent-shell-dashboard--track-notification
+                         (lambda (&rest _) (setq calls (1+ calls)) 'original-result)
+                         :state agent-shell--state
+                         :acp-notification `((method . "session/update")
+                                             (params . ((update . ((sessionUpdate . ,type)))))))
+                        'original-result))
+            (should (= calls 1)))
+          (should (eq (not (null (agent-shell-dashboard--unseen-p target)))
+                      (and (not pending) (not (null (member type '("agent_thought_chunk" "plan")))))))))
+      (map-put! agent-shell--state :pending-restore nil))))
+
+(ert-deftest agent-shell-dashboard-test-subscription-reload-restart-and-cleanup ()
+  (agent-shell-dashboard-test--with-sessions
+    (agent-shell-dashboard--install-hooks)
+    (agent-shell-dashboard--install-hooks)
+    (with-current-buffer target
+      (should (= (seq-count (lambda (sub) (eq (map-elt sub :on-event) #'agent-shell-dashboard--on-event))
+                            (map-elt agent-shell--state :event-subscriptions)) 1))
+      (setq agent-shell--state (agent-shell--make-state :buffer target))
+      (agent-shell-dashboard--check)
+      (agent-shell--emit-event :event 'agent-message-chunk)
+      (should (agent-shell-dashboard--unseen-p target))
+      (let ((state agent-shell--state))
+        (kill-buffer target)
+        (should-not (seq-find (lambda (sub) (eq (map-elt sub :on-event) #'agent-shell-dashboard--on-event))
+                              (map-elt state :event-subscriptions)))))
+    (should-not (advice-member-p #'agent-shell-dashboard--record-activity 'agent-shell--append-transcript))
+    (should-not (advice-member-p #'agent-shell-dashboard--schedule-refresh 'agent-shell--append-transcript))))
+
+(ert-deftest agent-shell-dashboard-test-event-deadline-is-not-postponed ()
+  (agent-shell-dashboard-test--with-sessions
+    (agent-shell-dashboard--schedule-refresh)
+    (let ((timer agent-shell-dashboard--debounce-timer))
+      (dotimes (_ 100) (agent-shell-dashboard--schedule-refresh))
+      (should (eq timer agent-shell-dashboard--debounce-timer)))
+    (with-current-buffer target (setq shell-maker--busy t))
+    (sleep-for 0.05)
+    (should-not agent-shell-dashboard--debounce-timer)
+    (should (string-match-p "Busy" (buffer-string)))))
+
+(ert-deftest agent-shell-dashboard-test-completion-during-another-session-stream ()
+  (agent-shell-dashboard-test--with-sessions
+    (setq agent-shell-dashboard-event-refresh-delay 0.02)
+    (dolist (shell (list target other))
+      (with-current-buffer shell
+        (setq shell-maker--busy t)
+        (agent-shell--emit-event :event 'agent-message-chunk)))
+    (agent-shell-dashboard-test--deliver-check)
+    (with-current-buffer target
+      (setq shell-maker--busy nil)
+      (agent-shell--emit-event :event 'turn-complete))
+    (let (updated-during-stream)
+      (dotimes (i 15)
+        (with-current-buffer other (agent-shell--emit-event :event 'agent-message-chunk))
+        (sleep-for 0.01)
+        (when (and (< i 14) (= (agent-shell-dashboard-test--row-count dashboard target) 2))
+          (setq updated-during-stream t)))
+      (should updated-during-stream)
+      (should (eq (agent-shell-dashboard--category other) 'working)))))
+
+(ert-deftest agent-shell-dashboard-test-periodic-fallback-and-timer-cleanup ()
+  (agent-shell-dashboard-test--with-sessions
+    (setq agent-shell-dashboard-event-refresh nil
+          agent-shell-dashboard-refresh-check-seconds 0.01)
+    (agent-shell-dashboard--ensure-check-timer)
+    (let ((timer agent-shell-dashboard--check-timer))
+      (agent-shell-dashboard--ensure-check-timer)
+      (should (eq timer agent-shell-dashboard--check-timer))
+      (with-current-buffer target (setq shell-maker--busy t))
+      (sleep-for 0.05)
+      (should (string-match-p "Busy" (buffer-string)))
+      (kill-buffer dashboard)
+      (should-not agent-shell-dashboard--check-timer)
+      (should-not (memq timer timer-list)))))
+
+(ert-deftest agent-shell-dashboard-test-change-during-render-is-not-masked ()
+  (agent-shell-dashboard-test--with-sessions
+    (let ((render (symbol-function 'agent-shell-dashboard--render)))
+      (cl-letf (((symbol-function 'agent-shell-dashboard--render)
+                 (lambda ()
+                   (funcall render)
+                   ;; Model a core update while filesystem work yields.
+                   (with-current-buffer target (setq shell-maker--busy t)))))
+        (agent-shell-dashboard-refresh)
+        (should-not (string-match-p "Busy" (buffer-string)))
+        (agent-shell-dashboard--check)
+        (should (string-match-p "Busy" (buffer-string)))))))
+
+(ert-deftest agent-shell-dashboard-test-entry-records-visible-snapshot ()
+  (agent-shell-dashboard-test--with-sessions
+    (kill-buffer dashboard)
+    ;; Batch mode cannot originate a user-interactive command loop.
+    (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t)))
+      (setq dashboard (call-interactively #'agent-shell-dashboard)))
+    (should (eq dashboard (current-buffer)))
+    (should agent-shell-dashboard--was-visible)
+    (should agent-shell-dashboard--last-refresh-time)
+    (should (equal agent-shell-dashboard--render-snapshot
+                   (agent-shell-dashboard--fast-snapshot)))
+    (should (agent-shell-dashboard--buffer-at-point))
+    (cl-letf (((symbol-function 'agent-shell-dashboard--render)
+               (lambda () (ert-fail "Redundant first state check"))))
+      (agent-shell-dashboard--check))))
+
+(ert-deftest agent-shell-dashboard-test-thought-and-plan-through-core-dispatch ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (dolist (update '(((sessionUpdate . "agent_thought_chunk")
+                         (content . ((type . "text") (text . "Thinking"))))
+                        ((sessionUpdate . "plan") (entries . []))))
+        (remhash target agent-shell-dashboard--unseen)
+        (remhash target agent-shell-dashboard--activity)
+        (agent-shell--on-notification
+         :state agent-shell--state
+         :acp-notification `((method . "session/update") (params . ((update . ,update)))))
+        (should (agent-shell-dashboard--unseen-p target))
+        (should (> (agent-shell-dashboard--activity-of target) 0))))))
+
+(ert-deftest agent-shell-dashboard-test-existing-dashboard-gets-timer-owner-cleanup ()
+  (agent-shell-dashboard-test--with-sessions
+    ;; An existing buffer retains its old mode hooks across package reload.
+    (remove-hook 'kill-buffer-hook #'agent-shell-dashboard--cancel-refresh-timers t)
+    (setq agent-shell-dashboard-refresh-check-seconds 0.01)
+    (agent-shell-dashboard--ensure-check-timer)
+    (agent-shell-dashboard--ensure-check-timer)
+    (agent-shell-dashboard--schedule-refresh)
+    (let ((periodic agent-shell-dashboard--check-timer)
+          (pending agent-shell-dashboard--debounce-timer))
+      (should (= (seq-count (lambda (fn) (eq fn #'agent-shell-dashboard--cancel-refresh-timers))
+                            kill-buffer-hook) 1))
+      (kill-buffer dashboard)
+      (should-not agent-shell-dashboard--check-timer)
+      (should-not agent-shell-dashboard--debounce-timer)
+      (should-not (memq periodic timer-list))
+      (should-not (memq pending timer-list)))))
 
 ;;; agent-shell-dashboard-test.el ends here
