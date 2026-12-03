@@ -706,4 +706,171 @@ model: \"example-model\"
       (should (= (length applied) (length agent-shell-dashboard--faces)))
       (should (seq-every-p (lambda (entry) (null (cdr entry))) applied)))))
 
+(defun agent-shell-dashboard-test--row-count (buffer session)
+  "Count rows for SESSION in BUFFER, excluding headers and summaries."
+  (with-current-buffer buffer
+    (let ((pos (point-min)) (count 0))
+      (while (< pos (point-max))
+        (when (eq (get-text-property pos 'agent-shell-dashboard-buffer) session)
+          (setq count (1+ count)))
+        (setq pos (next-single-property-change
+                   pos 'agent-shell-dashboard-buffer nil (point-max))))
+      count)))
+
+(defun agent-shell-dashboard-test--viewport (shell mode)
+  "Create SHELL's viewport in MODE without requiring a running agent."
+  ;; Header rendering needs live agent state; keep real association and modes.
+  (cl-letf (((symbol-function 'agent-shell-viewport--update-header) #'ignore))
+    (let ((viewport (agent-shell-viewport--buffer :shell-buffer shell)))
+      (with-current-buffer viewport
+        (funcall mode)
+        (setq-local agent-shell-viewport--clean-up nil))
+      viewport)))
+
+(ert-deftest agent-shell-dashboard-test-seen-after-display ()
+  ;; Batch Emacs does not run redisplay hooks, so dispatch the installed hook.
+  ;; Interactive Emacs exercises real redisplay, including an unchanged
+  ;; selected window and a current buffer unrelated to the displayed session.
+  (dolist (key '("RET" "o" "C-o" switch-to-buffer set-window-buffer
+                agent-shell-viewport-view-mode agent-shell-viewport-edit-mode))
+    (let* ((dashboard (generate-new-buffer " *dashboard-seen-test*"))
+           (target (generate-new-buffer " *dashboard-seen-target*"))
+           (hidden (generate-new-buffer " *dashboard-seen-hidden*"))
+           (viewport (when (memq key '(agent-shell-viewport-view-mode
+                                      agent-shell-viewport-edit-mode))
+                       (agent-shell-dashboard-test--viewport target key)))
+           (agent-shell-dashboard-buffer-name (buffer-name dashboard))
+           (agent-shell-dashboard--unseen (make-hash-table :test 'eq))
+           (agent-shell-dashboard--activity (make-hash-table :test 'eq))
+           (agent-shell-dashboard--session-order (make-hash-table :test 'eq))
+           (agent-shell-dashboard--next-session-order 0)
+           (agent-shell-dashboard-idle-refresh-seconds nil)
+           (agent-shell-dashboard-event-refresh nil)
+           (agent-shell-dashboard-recent-sessions-function (lambda () nil)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'agent-shell-buffers) (lambda () (list target hidden)))
+                    ((symbol-function 'agent-shell-status) (lambda (&rest _) 'ready))
+                    ((symbol-function 'agent-shell-dashboard--killed-p) (lambda (_buffer) nil))
+                    ((symbol-function 'agent-shell-dashboard--last-agent-message)
+                     (lambda (_buffer) nil)))
+            (dolist (buffer (list target hidden))
+              (with-current-buffer buffer (setq-local default-directory temporary-file-directory))
+              (puthash buffer t agent-shell-dashboard--unseen))
+            (with-current-buffer dashboard (agent-shell-dashboard-mode))
+            (save-window-excursion
+              (delete-other-windows)
+              (switch-to-buffer dashboard)
+              (agent-shell-dashboard-refresh)
+              (should (= (agent-shell-dashboard-test--row-count dashboard target) 2))
+              (should (agent-shell-dashboard--goto-buffer-row target))
+              (unless noninteractive (sit-for 0.05))
+              (let ((origin (selected-window)))
+                (let ((display-buffer-overriding-action '((display-buffer-same-window))))
+                  (cond
+                   ((stringp key) (call-interactively (key-binding (kbd key))))
+                   ((eq key 'switch-to-buffer) (switch-to-buffer target))
+                   (t (set-window-buffer (split-window-right) (or viewport target)))))
+                (should (get-buffer-window (or viewport target) 'visible))
+                (when viewport
+                  (should (eq (agent-shell-viewport--shell-buffer viewport) target))
+                  (should-not (get-buffer-window target 'visible)))
+                (when (or viewport
+                          (member key '("RET" "C-o" switch-to-buffer set-window-buffer)))
+                  (should (eq (selected-window) origin)))
+                (with-current-buffer hidden
+                  (if noninteractive
+                      (run-hook-with-args 'window-state-change-functions (selected-frame))
+                    (sit-for 0.05)))
+                (should-not (agent-shell-dashboard--unseen-p target))
+                (should (agent-shell-dashboard--unseen-p hidden))
+                (should (eq (agent-shell-dashboard--category target) 'ready))
+                ;; A visible dashboard has already lost its Needs-you row;
+                ;; a hidden dashboard catches up on its normal reopen refresh.
+                (unless (get-buffer-window dashboard 'visible)
+                  (agent-shell-dashboard-refresh))
+                (should (= (agent-shell-dashboard-test--row-count dashboard target) 1))
+                (should (= (agent-shell-dashboard-test--row-count dashboard hidden) 2)))))
+        (mapc #'kill-buffer (delq nil (list viewport dashboard target hidden)))))))
+
+(ert-deftest agent-shell-dashboard-test-output-visibility ()
+  (dolist (mode '(nil agent-shell-viewport-view-mode agent-shell-viewport-edit-mode))
+    (let* ((target (generate-new-buffer " *dashboard-output-test*"))
+           (viewport (when mode (agent-shell-dashboard-test--viewport target mode)))
+           (spare (generate-new-buffer " *dashboard-output-spare*"))
+           (agent-shell-dashboard--unseen (make-hash-table :test 'eq))
+           (agent-shell-dashboard--activity (make-hash-table :test 'eq))
+           (refreshes 0))
+      (unwind-protect
+          (cl-letf (((symbol-function 'agent-shell-dashboard--maybe-refresh)
+                     (lambda () (setq refreshes (1+ refreshes)))))
+            (save-window-excursion
+              (delete-other-windows)
+              (switch-to-buffer spare)
+              (with-current-buffer target (agent-shell-dashboard--record-activity))
+              (should (agent-shell-dashboard--unseen-p target))
+              (should (> (agent-shell-dashboard--activity-of target) 0))
+              ;; Output in an unselected visible window clears a stale flag.
+              (let ((window (split-window-right)))
+                (set-window-buffer window (or viewport target))
+                (when viewport (should-not (get-buffer-window target 'visible)))
+                (with-current-buffer target (agent-shell-dashboard--record-activity))
+                (should-not (agent-shell-dashboard--unseen-p target))
+                (should (= refreshes 1))
+                (with-current-buffer target (agent-shell-dashboard--record-activity))
+                (agent-shell-dashboard--track-seen (selected-frame))
+                (should (= refreshes 1))
+                ;; Merely hiding the buffer does not create unseen output.
+                (set-window-buffer window spare)
+                (agent-shell-dashboard--track-seen (selected-frame))
+                (should-not (agent-shell-dashboard--unseen-p target))
+                (with-current-buffer target (agent-shell-dashboard--record-activity))
+                (should (agent-shell-dashboard--unseen-p target))
+                ;; Current-buffer alone is never evidence of visibility.
+                (with-current-buffer target (agent-shell-dashboard--track-seen (selected-frame)))
+                (should (agent-shell-dashboard--unseen-p target))
+                (should (= refreshes 1)))))
+        (mapc #'kill-buffer (delq nil (list viewport target spare)))))))
+
+(ert-deftest agent-shell-dashboard-test-visibility-does-not-create-viewport ()
+  (with-temp-buffer
+    (let ((target (current-buffer)))
+      (should-not (agent-shell-viewport--buffer :shell-buffer target :existing-only t))
+      (should-not (agent-shell-dashboard--visible-p target))
+      (save-window-excursion
+        (switch-to-buffer target)
+        (should (agent-shell-dashboard--visible-p target)))
+      (should-not (agent-shell-viewport--buffer :shell-buffer target :existing-only t)))))
+
+(ert-deftest agent-shell-dashboard-test-seen-keeps-waiting ()
+  (dolist (mode '(nil agent-shell-viewport-view-mode agent-shell-viewport-edit-mode))
+    (with-temp-buffer
+      (let* ((target (current-buffer))
+             (viewport (when mode (agent-shell-dashboard-test--viewport target mode)))
+             (agent-shell-dashboard--unseen (make-hash-table :test 'eq))
+             (refreshes 0))
+        (unwind-protect
+            (cl-letf (((symbol-function 'agent-shell-status) (lambda (&rest _) 'blocked))
+                      ((symbol-function 'agent-shell-dashboard--killed-p) (lambda (_buffer) nil))
+                      ((symbol-function 'agent-shell-dashboard--maybe-refresh)
+                       (lambda () (setq refreshes (1+ refreshes)))))
+              (save-window-excursion
+                (delete-other-windows)
+                (switch-to-buffer (or viewport target))
+                (puthash target t agent-shell-dashboard--unseen)
+                (agent-shell-dashboard--track-seen (selected-frame))
+                (should-not (agent-shell-dashboard--unseen-p target))
+                (should (eq (agent-shell-dashboard--category target) 'waiting))
+                (should (= refreshes 1))
+                (agent-shell-dashboard--track-seen (selected-frame))
+                (should (= refreshes 1))))
+          (when viewport (kill-buffer viewport)))))))
+
+(ert-deftest agent-shell-dashboard-test-seen-hook-registration ()
+  (let ((window-state-change-functions nil)
+        (window-selection-change-functions (list #'agent-shell-dashboard--track-seen))
+        (agent-shell-mode-hook nil))
+    (dotimes (_ 2) (agent-shell-dashboard--install-hooks))
+    (should (equal window-state-change-functions (list #'agent-shell-dashboard--track-seen)))
+    (should-not (memq #'agent-shell-dashboard--track-seen window-selection-change-functions))))
+
 ;;; agent-shell-dashboard-test.el ends here

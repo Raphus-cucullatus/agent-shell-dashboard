@@ -403,7 +403,10 @@ Missing values are displayed as \"—\"."
   "Hash of agent-shell buffer -> `float-time' of its last agent output.")
 
 (defvar agent-shell-dashboard--unseen (make-hash-table :test 'eq)
-  "Hash of agent-shell buffers with agent output the user has not yet seen.")
+  "Hash of sessions with output not yet presented in a visible window.
+Visibility counts as seen, even when the window is not selected or is
+scrolled away from the latest output.  Shell and viewport buffers are
+two presentations of the same session.")
 
 (defvar agent-shell-dashboard--session-order (make-hash-table :test 'eq)
   "Hash of session buffers to their immutable first-registration ordinal.")
@@ -429,8 +432,20 @@ Also covers sessions already open when the dashboard is first loaded."
   (gethash buffer agent-shell-dashboard--unseen))
 
 (defun agent-shell-dashboard--mark-seen (buffer)
-  "Clear BUFFER's unseen flag."
-  (remhash buffer agent-shell-dashboard--unseen))
+  "Clear BUFFER's unseen flag and return non-nil if it changed."
+  (when (gethash buffer agent-shell-dashboard--unseen)
+    (remhash buffer agent-shell-dashboard--unseen)
+    t))
+
+(defun agent-shell-dashboard--visible-p (buffer)
+  "Return non-nil when BUFFER's session is displayed in a visible frame.
+Either the shell buffer or its existing viewport counts; the displaying
+window need not be selected.  Never create a viewport to check visibility."
+  (and (buffer-live-p buffer)
+       (or (get-buffer-window buffer 'visible)
+           (when-let* ((viewport (agent-shell-viewport--buffer
+                                 :shell-buffer buffer :existing-only t)))
+             (get-buffer-window viewport 'visible)))))
 
 (defun agent-shell-dashboard--process-live-p (proc)
   "Return non-nil when PROC is a live process in a runnable state.
@@ -1463,22 +1478,35 @@ dashboard buffer exists.  Accepts and ignores any advice arguments."
 
 ;; --- activity / unseen tracker ---
 ;; `agent-shell--append-transcript' is called with the shell buffer current on
-;; every agent output chunk (the only activity signal agent-shell exposes).  We
-;; stamp the buffer's activity time and, unless it is on screen, flag it unseen
-;; so a finished session the user has not looked at shows as "Done".
+;; every agent output chunk (the only activity signal agent-shell exposes).
+;; Both output and window-state changes use visibility as the seen criterion.
+;; Opening a session is not itself an acknowledgement: the buffer must
+;; actually be displayed, including after a deferred restore.
 
 (defun agent-shell-dashboard--record-activity (&rest _)
   "Stamp the current agent-shell buffer's activity time; flag unseen if hidden."
   (let ((buf (current-buffer)))
     (when (buffer-live-p buf)
       (puthash buf (float-time) agent-shell-dashboard--activity)
-      (unless (get-buffer-window buf 'visible)
+      (if (agent-shell-dashboard--visible-p buf)
+          (when (agent-shell-dashboard--mark-seen buf)
+            (agent-shell-dashboard--maybe-refresh))
         (puthash buf t agent-shell-dashboard--unseen)))))
 
-(defun agent-shell-dashboard--track-seen (&optional _window)
-  "Mark the current buffer seen when it is an agent-shell buffer."
-  (when (derived-mode-p 'agent-shell-mode)
-    (agent-shell-dashboard--mark-seen (current-buffer))))
+(defun agent-shell-dashboard--track-seen (&optional _frame)
+  "Clear unseen flags for sessions now displayed in visible frames.
+Inspect actual visibility rather than the hook's current buffer.  A
+window-state notification can describe deselection or buffer removal,
+and previews need not change the selected window.  Refresh a visible
+dashboard immediately when any flag changes."
+  (let (changed)
+    (maphash (lambda (buffer _unseen)
+               (when (agent-shell-dashboard--visible-p buffer)
+                 (agent-shell-dashboard--mark-seen buffer)
+                 (setq changed t)))
+             agent-shell-dashboard--unseen)
+    (when changed
+      (agent-shell-dashboard--maybe-refresh))))
 
 (defun agent-shell-dashboard--forget-buffer ()
   "Drop the current buffer from the tracker hashes (on kill)."
@@ -1504,7 +1532,9 @@ file does not stack anything."
   (when (fboundp 'agent-shell-manager-refresh)
     (advice-add 'agent-shell-manager-refresh :after
                 #'agent-shell-dashboard--schedule-refresh))
-  (add-hook 'window-selection-change-functions #'agent-shell-dashboard--track-seen)
+  ;; Remove the old registration when reloading an existing dashboard.
+  (remove-hook 'window-selection-change-functions #'agent-shell-dashboard--track-seen)
+  (add-hook 'window-state-change-functions #'agent-shell-dashboard--track-seen)
   (add-hook 'agent-shell-mode-hook #'agent-shell-dashboard--register-tracker))
 
 ;; agent-shell is a hard `require' at the top, so it is already loaded here;

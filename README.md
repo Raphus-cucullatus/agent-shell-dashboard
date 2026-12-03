@@ -154,16 +154,38 @@ Optional, auto-detected: `modus-themes`
 `agent-shell-manager` (extra refresh trigger). A visible dashboard
 refreshes on demand (`g`), on an idle timer, and (debounced) on agent activity.
 
+`Done` means a session is ready and has output produced while both its shell
+and viewport buffers were hidden. Displaying either buffer in any window on
+a visible frame clears its unseen flag and immediately updates a visible
+dashboard. This includes same-window opening, other-window opening,
+previewing, ordinary Emacs buffer switching, and viewport viewing or editing;
+focus is not required.
+Output received while either buffer is visible also counts as seen.
+Visibility checks only inspect existing viewports and never create one.
+Hiding a session does not make it unseen again unless it receives new output.
+This is a visibility convention, not proof that the latest reply was read:
+a window scrolled to older content still counts. Permission requests remain
+in Needs you until the session is no longer blocked. Clearing an unseen
+flag updates a visible dashboard even when event or idle refreshing is
+disabled.
+
 ## Tests
 
 With `agent-shell` installed in your Emacs package directory, run the
-transcript parsing, recent-session discovery, display, and resume tests with:
+transcript parsing, recent-session discovery, display, visibility tracking,
+and resume tests with:
 
 ```sh
 emacs --batch -Q \
   --eval '(progn (require (quote package)) (package-initialize))' \
   -L . -l test/agent-shell-dashboard-test.el -f ert-run-tests-batch-and-exit
 ```
+
+For automatic redisplay-hook coverage, load the same test file in an
+interactive Emacs and run `M-x ert` with
+`agent-shell-dashboard-test-seen-after-display`. Batch mode dispatches the
+installed window-state hook explicitly; interactive mode lets redisplay
+invoke it after each display operation.
 
 ## License
 
