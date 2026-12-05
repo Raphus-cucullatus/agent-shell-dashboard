@@ -282,6 +282,35 @@ model: \"example-model\"
           (dolist (row rows) (should (string-match-p (regexp-quote date) row)))
           (should (string-match-p "…" (cadr rows))))))))
 
+(ert-deftest agent-shell-dashboard-test-recent-title-fits-display-labels ()
+  (let* ((custom '(:id "custom" :cwd "/tmp/project/"))
+         (fallback '(:id "fallback" :cwd "/tmp/project/"))
+         (title "CJK 会话状态调度分析")
+         (agent-shell-dashboard-recent-sessions-function
+          (lambda () (list custom fallback)))
+         (calls nil)
+         (agent-shell-dashboard-session-name-function
+          (lambda (session)
+            (push session calls)
+            (when (eq session custom) title))))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 120))
+                ((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+        (agent-shell-dashboard--insert-recent-sessions))
+      (should (equal (nreverse calls) (list custom fallback)))
+      (dolist (session (list custom fallback))
+        (goto-char (text-property-any (point-min) (point-max)
+                                      'agent-shell-dashboard-session session))
+        ;; The project field starts immediately after the second column stop.
+        (let ((start (point)))
+          (end-of-line)
+          (should (search-backward "  project" start t)))
+        (should (equal (get-text-property (1+ (match-beginning 0)) 'display)
+                       `(space :align-to ,(+ 6 (string-width title))))))
+      (goto-char (point-min))
+      (should (search-forward title nil t))
+      (should (equal (get-text-property (1- (point)) 'help-echo) title)))))
+
 (ert-deftest agent-shell-dashboard-test-recent-field-pixels ()
   ;; Simulate a fallback font whose CJK glyphs are wider than string-width
   ;; predicts.  Keep the default face and fit within the actual pixel budget.
@@ -293,7 +322,13 @@ model: \"example-model\"
     (let ((field (agent-shell-dashboard--column-field (make-string 20 ?会) 12 'default)))
       (should (<= (string-pixel-width field) (* 12 8)))
       (should (string-suffix-p "…" field))
-      (should (eq (get-text-property 0 'face field) 'default)))))
+      (should (eq (get-text-property 0 'face field) 'default)))
+    (let* ((title (make-string 5 ?会))
+           (width (agent-shell-dashboard--title-column-width (list title) 5 40)))
+      ;; The terminal width is 10 columns, but 15 are needed in this font.
+      (should (= width 15))
+      (should (equal (agent-shell-dashboard--column-field title width 'default) title))
+      (should (= (agent-shell-dashboard--title-column-width (list title) 5 12) 12)))))
 
 (ert-deftest agent-shell-dashboard-test-pixel-api-versions ()
   (dolist (emacs-major-version '(29 30 31))
@@ -800,6 +835,38 @@ model: \"example-model\"
   (when (timerp agent-shell-dashboard--debounce-timer)
     (cancel-timer agent-shell-dashboard--debounce-timer))
   (agent-shell-dashboard--run-scheduled-check))
+
+(ert-deftest agent-shell-dashboard-test-live-title-width-on-refresh ()
+  (agent-shell-dashboard-test--with-sessions
+    (let ((title "会话状态与任务调度分析")
+          (agent-shell-dashboard-idle-refresh-seconds nil))
+      (with-current-buffer target
+        (rename-buffer "*RDMA*")
+        (setq default-directory "/tmp/layout-project/"))
+      (with-current-buffer other
+        (rename-buffer (concat "*" title "*"))
+        (setq default-directory "/tmp/layout-project/"))
+      (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 120))
+                ((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+        (cl-labels ((project-stops ()
+                      (save-excursion
+                        (goto-char (point-min))
+                        (let (columns)
+                          (while (search-forward "layout-project" nil t)
+                            (push (get-text-property (1- (match-beginning 0)) 'display)
+                                  columns))
+                          columns))))
+          (agent-shell-dashboard--check)
+          (let ((stop `(space :align-to ,(+ 18 (string-width title)))))
+            (should (equal (project-stops) (list stop stop)))
+            (should (agent-shell-dashboard--goto-buffer-row target))
+            (should (call-interactively (key-binding (kbd "u"))))
+            (should (equal (project-stops) (list stop stop stop)))
+            (should (call-interactively (key-binding (kbd "r"))))
+            (should (equal (project-stops) (list stop stop))))
+          (with-current-buffer other (rename-buffer "*短名*"))
+          (agent-shell-dashboard--check)
+          (should (equal (project-stops) '((space :align-to 23) (space :align-to 23)))))))))
 
 (ert-deftest agent-shell-dashboard-test-turn-complete-checks-current-state ()
   (agent-shell-dashboard-test--with-sessions

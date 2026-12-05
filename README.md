@@ -17,6 +17,8 @@ of doom-dashboard.
   Sessions and Needs you share aligned **Status**, **Title**, **Project**,
   **Model**, **Context**, **Thought**, and **Activity** columns. Context shows
   used tokens versus capacity; Activity shows time since the last output.
+  The shared Title fits the longest title in Sessions, within the window's
+  column budget.
   Complete titles, project paths, and clipped values are available on hover.
   Needs you keeps decision hints and reply summaries beneath the Title column.
   Sessions rows follow first-registration order, with killed sessions at the bottom.
@@ -31,11 +33,11 @@ of doom-dashboard.
   Markdown headers and YAML front matter. Displays **Title**, **Project**, and
   **Date** columns: the transcript title when present (otherwise the directory
   name), the project directory name, and last transcript activity in local
-  `YYYY-MM-DD HH:mm` format. Full titles and paths are available on hover;
-  column widths adapt to the window. Columns use absolute display alignment
-  with the dashboard's normal fonts; graphical displays also truncate fields
-  by pixel width. Recency is ordered by transcript
-  modification time. `RET` reopens one. Max
+  `YYYY-MM-DD HH:mm` format. Full titles and paths are available on hover.
+  Title fits the longest title in this section within the available width.
+  Columns use absolute display alignment with the dashboard's normal fonts,
+  and graphical displays also truncate fields by pixel width. Recency is
+  ordered by transcript modification time. `RET` reopens one. Max
   `agent-shell-dashboard-recent-sessions-count` (default 8).
 
 Recent sessions scan all `project.el` known projects, Projectile's known
