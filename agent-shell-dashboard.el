@@ -1789,8 +1789,8 @@ not a defined command, report how to enable the action instead of erroring."
    ((null fn)
     (message "Unconfigured — set `%s' to a command to enable this action"
              var-symbol))
-   ((not (fboundp fn))
-    (message "`%s' is set to `%s', which is not defined" var-symbol fn))
+   ((not (commandp fn))
+    (message "`%s' is set to `%s', which is not an interactive command" var-symbol fn))
    ((and buffer (buffer-live-p buffer))
     (with-current-buffer buffer (call-interactively fn)))
    (t (call-interactively fn))))

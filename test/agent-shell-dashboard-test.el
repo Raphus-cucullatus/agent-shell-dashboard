@@ -1260,6 +1260,21 @@ model: \"example-model\"
         (should (string-match-p "\\[R\\] Rename" (buffer-string)))
         (should-not (string-match-p "Reopen\\|\\[A\\]" (buffer-string)))))))
 
+(ert-deftest agent-shell-dashboard-test-configurable-action-commands ()
+  (agent-shell-dashboard-test--with-sessions
+    (let* (renamed
+           (agent-shell-dashboard-rename-function
+            (lambda () (interactive) (setq renamed (current-buffer)))))
+      (should (agent-shell-dashboard--goto-buffer-row target))
+      (call-interactively (key-binding (kbd "R")))
+      (should (eq renamed target))
+      ;; Invalid custom actions report their configuration instead of invoking
+      ;; a non-interactive function or signaling a symbol type error.
+      (dolist (invalid (list nil 'undefined-test-action
+                            (lambda () (ert-fail "Called a non-interactive action"))))
+        (let ((agent-shell-dashboard-rename-function invalid))
+          (call-interactively (key-binding (kbd "R"))))))))
+
 (ert-deftest agent-shell-dashboard-test-acknowledge-busy-does-not-mute-output ()
   (agent-shell-dashboard-test--with-sessions
     (with-current-buffer target
