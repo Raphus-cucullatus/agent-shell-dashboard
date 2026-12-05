@@ -10,16 +10,17 @@ of doom-dashboard.
 ## Sections
 
 - **Needs you** — the triage queue: sessions awaiting a permission decision or
-  finished-but-unreviewed, each with a **one-line summary of the agent's last
+  ready with an unread result reminder, each with a **one-line summary of the agent's last
   reply** (see below) and a hint when it looks like it's asking you something.
-- **Sessions** — every live session with a status badge (`● Done`, `⏳ Working`,
+- **Sessions** — every live session with a status badge (`● Unread`, `◆ Busy`,
   `⚠ Waiting`, `✓ Ready`, `[WT]` worktree), directory, model, and last activity.
   Sessions and Needs you share aligned **Status**, **Title**, **Project**,
   **Model**, **Context**, **Thought**, and **Activity** columns. Context shows
   used tokens versus capacity; Activity shows time since the last output.
   Complete titles, project paths, and clipped values are available on hover.
   Needs you keeps decision hints and reply summaries beneath the Title column.
-  Rows follow first-registration order, with killed sessions at the bottom.
+  Sessions rows follow first-registration order, with killed sessions at the bottom.
+  Needs you retains last-activity ordering.
   Streaming output, status changes, visits, and renaming update the contents
   without reordering live rows. New sessions append to the live group.
   Existing sessions are registered in their current access order on the first
@@ -116,17 +117,24 @@ Then `doom sync` and restart. Bind it if you like: `(map! :leader "d" #'agent-sh
 
 | Key | Action | Key | Action |
 |-----|--------|-----|--------|
-| `RET` | Open (live) / reopen (recent) session | `R` | Reopen a previous session |
+| `RET` | Open (live) / reopen (recent) session | `R` | Rename session at point |
 | `o` | Open / reopen in another window and select it | `C-o` | Preview in another window; keep dashboard focus |
+| `r` | Mark current result as read | `u` | Mark current result as unread |
 | `n` / `p` (also `TAB` / `S-TAB`) | Next / prev session row | `f` | Fork session at point |
 | `c` | New session | `m` | Set model at point |
-| `w` | New worktree session | `r` | Rename session at point |
+| `w` | New worktree session | | |
 | `a` | Conclusions report (async) | `K` | Kill session at point |
 | `g` | Refresh | `X` | Close all |
 | `q` / `?` | Quit / Help | | |
 
-Every action delegates to a configurable `agent-shell-dashboard-*-function`, so
-you can wire keys to your own commands without editing the package.
+Agent actions delegate to configurable `agent-shell-dashboard-*-function`
+commands, so you can replace them without editing the package.
+The read/unread keys manage dashboard reminders directly.
+
+To resume by Session ID without a Recent sessions row, use
+`M-x agent-shell-dashboard-resume-session`. The separate resume command no
+longer occupies `R`; row restoration remains available through `RET`, `o`, and
+`C-o`.
 
 `o` and `C-o` reuse a window already showing the session, otherwise another
 available window, splitting only when needed. `RET` keeps the existing display
@@ -178,31 +186,48 @@ including by ordinary buffer switching, forces a full refresh. Timers are
 cancelled when its buffer is killed. Session content tracking remains active
 while the dashboard is hidden, and reconnects when a shell restarts.
 
-`Done` means a session is ready and has output produced while both its shell
-and viewport buffers were hidden. Displaying either buffer in any window on
-a visible frame clears its unseen flag and immediately updates a visible
-dashboard. This includes same-window opening, other-window opening,
-previewing, ordinary Emacs buffer switching, and viewport viewing or editing;
-focus is not required.
-Content received while either buffer is visible also counts as seen.
+`Unread` means a session is ready and has a result reminder awaiting explicit
+confirmation. New agent output sets a reminder even while the shell or viewport
+is visible. Press **r** on a live session row to mark the current result as read,
+or **u** to mark it unread for later review. These actions only affect that
+session, preserve its Activity and row order, and immediately update a visible
+dashboard even when event and periodic refresh are disabled. Repeating either
+action is a no-op.
+
+Opening with `RET` or `o`, previewing with `C-o`, viewport viewing or editing,
+scrolling, ordinary buffer switching, and refreshing with `g` do not clear the
+reminder. Hiding a session does not create a reminder. Acknowledgment covers
+only the current reminder: later output sets it again, including after marking
+read while the agent is still busy. Manual marking can return `Ready` to
+`Unread` without new output.
+
+Running sessions remain `Busy`; permission-blocked sessions remain `Waiting`
+and stay in Needs you. Marking read or unread never answers permission requests
+or changes the agent's running state. A retained buffer whose process has died
+still displays `Killed`. Reminders survive dashboard hiding and reloading,
+and are removed when their session buffer is killed; they are not persisted
+for closed sessions or across Emacs restarts.
+
 Messages, tool activity and session errors are tracked from core events.
 Thoughts and plans use a small notification adapter because core does not
 expose separate public events for them; pending-restore accumulation is
 excluded. User input, configuration updates and transcript separators do
 not set unseen or update Activity. Activity means the time of the last
 meaningful agent activity, rather than the last transcript write.
-Visibility checks only inspect existing viewports and never create one.
-Hiding a session does not make it unseen again unless it receives new output.
-This is a visibility convention, not proof that the latest reply was read:
-a window scrolled to older content still counts. Permission requests remain
-in Needs you until the session is no longer blocked. Clearing an unseen
-flag updates a visible dashboard even when event or periodic refreshing is
-disabled.
+The commands `agent-shell-dashboard-acknowledge` and
+`agent-shell-dashboard-mark-unread` use the dashboard row at point, or accept
+a session buffer from Lisp. Neither operation proves that a reply was read.
+
+This replaces the previous visibility-based automatic confirmation and `Done`
+badge. Confirmation is now fully manual; the automatic acknowledgment option
+and the earlier `A` binding are removed. The existing
+`agent-shell-dashboard-badge-done` face name is retained for saved face
+customizations, and styles the `Unread` badge.
 
 ## Tests
 
 With `agent-shell` installed in your Emacs package directory, run the
-transcript parsing, recent-session discovery, display, visibility and content
+transcript parsing, recent-session discovery, display, reminder and content
 tracking, refresh scheduling, lifecycle, and resume tests with:
 
 ```sh
@@ -213,7 +238,8 @@ emacs --batch -Q \
 
 For automatic redisplay-hook coverage, load the same test file in an
 interactive Emacs and run `M-x ert` with
-`agent-shell-dashboard-test-seen-after-display` and
+`agent-shell-dashboard-test-unread-survives-display` and
+`agent-shell-dashboard-test-mark-unread-current-session`, as well as
 `agent-shell-dashboard-test-hidden-check-and-ordinary-redisplay`. Batch mode
 dispatches the installed window-state hook explicitly; interactive mode lets
 redisplay invoke it after each display operation. Timer tests also exercise

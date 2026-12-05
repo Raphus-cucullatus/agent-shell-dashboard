@@ -20,8 +20,8 @@
 ;; single read-only buffer:
 ;;
 ;;   - an ASCII banner + a one-line heartbeat (session counts)
-;;   - "Needs you": the triage queue (permission requests + finished-but-
-;;     unreviewed sessions, with a one-line excerpt of the last message)
+;;   - "Needs you": the triage queue (permission requests + ready sessions
+;;     with unread results, with a one-line excerpt of the last message)
 ;;   - "Sessions": every live agent-shell buffer with a status badge,
 ;;     working directory, model and relative activity time
 ;;   - "Quick actions": a keybinding menu
@@ -31,11 +31,11 @@
 ;;
 ;; All state is read from `agent-shell' *core* only (`agent-shell-buffers',
 ;; `agent-shell-status', `agent-shell-get-model-name', the buffer's
-;; `default-directory').  The "Done" (finished-but-unreviewed) distinction and
+;; `default-directory').  The "Unread" result reminder distinction and
 ;; activity-recency come from this package's own lightweight tracker — there is
 ;; no dependency on `agent-shell-manager' or any personal configuration.
 ;;
-;; Every action key delegates to a configurable command
+;; Agent action keys delegate to configurable commands
 ;; (`agent-shell-dashboard-*-function'), defaulting to agent-shell core
 ;; commands.  Point them at your own commands to customise behaviour without
 ;; touching this file.  See the Customization section.
@@ -209,7 +209,7 @@ pops up the models the session advertises and applies the choice."
 
 (defcustom agent-shell-dashboard-rename-function
   #'agent-shell-dashboard--rename-default
-  "Command invoked by `r' to rename the session on the row at point.
+  "Command invoked by `R' to rename the session on the row at point.
 Called with that session's buffer current.  Defaults to a built-in that
 renames the buffer; override with a command that also persists the name
 so it survives resume."
@@ -242,7 +242,7 @@ session-fork support, else forking reports it is unavailable."
 
 (defcustom agent-shell-dashboard-resume-session-function
   #'agent-shell-resume-session
-  "Command invoked by `R' to reopen a previous (closed) session.
+  "Command used by `agent-shell-dashboard-resume-session' to resume by id.
 No session row is required — this reopens a session that has no live
 buffer.  Defaults to core `agent-shell-resume-session', which prompts
 for a session id; override with a command that presents a session
@@ -309,7 +309,7 @@ picker (e.g. one that starts a shell with the `prompt' strategy)."
      :box (:line-width (1 . -1) :color "#00663f") :weight bold)
     (t :foreground "#00c06f" :background "#00422a"
        :box (:line-width (1 . -1) :color "#00c06f") :weight bold))
-  "Badge face for finished, unreviewed sessions (green).")
+  "Badge face for ready sessions with an unread result reminder (green).")
 
 (defface agent-shell-dashboard-badge-working
   '((((background light)) :foreground "#884900" :background "#f8e6b8"
@@ -330,7 +330,7 @@ picker (e.g. one that starts a shell with the `prompt' strategy)."
      :box (:line-width (1 . -1) :color "#a8aeb8"))
     (t :foreground "#88ca9f"
        :box (:line-width (1 . -1) :color "#61677f")))
-  "Badge face for finished, already-reviewed sessions.")
+  "Badge face for ready sessions without a result reminder.")
 
 (defface agent-shell-dashboard-badge-killed
   '((((background light)) :foreground "#c00014" :background "#ffd4d8"
@@ -355,7 +355,7 @@ Red, matching how `agent-shell-manager' colors its \"Killed\" status.")
 ;;   - `agent-shell-get-model-name' — model display name from state
 ;;   - the buffer's `default-directory' — its working directory
 ;; No dependency on `agent-shell-manager' or any personal config.  The
-;; "Done" (finished-but-unreviewed) distinction is provided by this
+;; "Unread" result reminder distinction is provided by this
 ;; package's own lightweight tracker (see the hooks section below).
 
 (defun agent-shell-dashboard--buffers ()
@@ -415,10 +415,9 @@ transcript separators and configuration changes do not.")
 Remember STATE so restarting a shell reattaches to its new state.")
 
 (defvar agent-shell-dashboard--unseen (make-hash-table :test 'eq)
-  "Hash of sessions with output not yet presented in a visible window.
-Visibility counts as seen, even when the window is not selected or is
-scrolled away from the latest output.  Shell and viewport buffers are
-two presentations of the same session.")
+  "Hash of session buffers with an unread result reminder.
+New agent output and explicit mark-unread actions set the reminder.
+Only acknowledgment or buffer cleanup clears it; display does not.")
 
 (defvar agent-shell-dashboard--session-order (make-hash-table :test 'eq)
   "Hash of session buffers to their immutable first-registration ordinal.")
@@ -448,24 +447,16 @@ Also covers sessions already open when the dashboard is first loaded."
   (gethash buffer agent-shell-dashboard--activity 0))
 
 (defun agent-shell-dashboard--unseen-p (buffer)
-  "Return non-nil when BUFFER finished with output the user has not seen."
+  "Return non-nil when BUFFER has an unread result reminder."
   (gethash buffer agent-shell-dashboard--unseen))
 
-(defun agent-shell-dashboard--mark-seen (buffer)
-  "Clear BUFFER's unseen flag and return non-nil if it changed."
-  (when (gethash buffer agent-shell-dashboard--unseen)
-    (remhash buffer agent-shell-dashboard--unseen)
+(defun agent-shell-dashboard--set-unseen (buffer unseen)
+  "Set BUFFER's result reminder to boolean UNSEEN; return non-nil on change."
+  (unless (eq (not (null (agent-shell-dashboard--unseen-p buffer))) unseen)
+    (if unseen
+        (puthash buffer t agent-shell-dashboard--unseen)
+      (remhash buffer agent-shell-dashboard--unseen))
     t))
-
-(defun agent-shell-dashboard--visible-p (buffer)
-  "Return non-nil when BUFFER's session is displayed in a visible frame.
-Either the shell buffer or its existing viewport counts; the displaying
-window need not be selected.  Never create a viewport to check visibility."
-  (and (buffer-live-p buffer)
-       (or (get-buffer-window buffer 'visible)
-           (when-let* ((viewport (agent-shell-viewport--buffer
-                                 :shell-buffer buffer :existing-only t)))
-             (get-buffer-window viewport 'visible)))))
 
 (defun agent-shell-dashboard--process-live-p (proc)
   "Return non-nil when PROC is a live process in a runnable state.
@@ -496,8 +487,8 @@ session has an ACP client — the client process in `agent-shell--state'."
 
 (defun agent-shell-dashboard--category (buffer)
   "Return a display category symbol for BUFFER.
-One of `waiting', `working', `done' (finished, unseen), `ready'
-\(finished, seen), `killed', or `other'."
+One of `waiting', `working', `unread' (ready with a result reminder),
+`ready' (ready without a reminder), `killed', or `other'."
   (cond
    ((not (buffer-live-p buffer)) 'killed)
    ;; A killed session keeps a live buffer but a dead process, so this must
@@ -506,7 +497,7 @@ One of `waiting', `working', `done' (finished, unseen), `ready'
    (t (pcase (ignore-errors (agent-shell-status :shell-buffer buffer))
         ('busy 'working)
         ('blocked 'waiting)
-        ('ready (if (agent-shell-dashboard--unseen-p buffer) 'done 'ready))
+        ('ready (if (agent-shell-dashboard--unseen-p buffer) 'unread 'ready))
         (_ 'other)))))
 
 (defun agent-shell-dashboard--sorted-buffers (&optional buffers)
@@ -886,7 +877,7 @@ font; a leading and trailing space keep glyph and label off the border."
   ;; hourglass/warning emoji render double-width and colored, which made
   ;; badges different sizes.  These are uniform.
   (let* ((spec (pcase category
-                 ('done    '("●" "Done"    agent-shell-dashboard-badge-done))
+                 ('unread  '("●" "Unread"  agent-shell-dashboard-badge-done))
                  ('working '("◆" "Busy"    agent-shell-dashboard-badge-working))
                  ('waiting '("▲" "Waiting" agent-shell-dashboard-badge-waiting))
                  ('ready   '("✓" "Ready"   agent-shell-dashboard-badge-ready))
@@ -986,7 +977,7 @@ available on hover."
   "Insert the \"Needs you\" section for the needy subset of BUFFERS."
   (let ((widths (or widths (agent-shell-dashboard--session-column-widths buffers)))
         (needy (seq-filter
-                (lambda (b) (memq (agent-shell-dashboard--category b) '(waiting done)))
+                (lambda (b) (memq (agent-shell-dashboard--category b) '(waiting unread)))
                 buffers)))
     (agent-shell-dashboard--insert-heading
      "Needs you" 'agent-shell-dashboard-attention
@@ -1025,6 +1016,29 @@ available on hover."
       (dolist (b buffers)
         (agent-shell-dashboard--insert-session-row b widths)))))
 
+(defconst agent-shell-dashboard--bindings
+  '(("n" agent-shell-dashboard-next-row "Next session row" navigation)
+    ("p" agent-shell-dashboard-prev-row "Previous session row" navigation)
+    ("TAB" agent-shell-dashboard-next-row "Next session row" navigation)
+    ("<backtab>" agent-shell-dashboard-prev-row "Previous session row" navigation)
+    ("RET" agent-shell-dashboard-open "Open / restore session at point" navigation)
+    ("o" agent-shell-dashboard-open-other-window "Open / restore in another window" navigation)
+    ("C-o" agent-shell-dashboard-preview "Preview / restore; keep dashboard focus" navigation)
+    ("r" agent-shell-dashboard-acknowledge "Mark as read" sessions)
+    ("u" agent-shell-dashboard-mark-unread "Mark as unread" sessions)
+    ("c" agent-shell-dashboard-new-session "New session" sessions)
+    ("w" agent-shell-dashboard-new-worktree "New worktree session" sessions)
+    ("R" agent-shell-dashboard-rename-at-point "Rename session at point" sessions)
+    ("f" agent-shell-dashboard-fork-at-point "Fork session at point" sessions)
+    ("m" agent-shell-dashboard-set-model "Set model" sessions)
+    ("K" agent-shell-dashboard-kill-at-point "Kill session at point" sessions)
+    ("X" agent-shell-dashboard-close-all "Close all sessions" sessions)
+    ("a" agent-shell-dashboard-conclusions "Conclusions report" insight)
+    ("g" agent-shell-dashboard-refresh "Refresh" misc)
+    ("q" quit-window "Quit window" misc)
+    ("?" agent-shell-dashboard-help "This help" misc))
+  "Dashboard bindings as (KEY COMMAND LABEL GROUP), shared by maps and menus.")
+
 (defun agent-shell-dashboard--insert-action (spec)
   "Insert one `[key] label' cell for SPEC, a (KEY . LABEL) cons, padded."
   (agent-shell-dashboard--insert (format "  [%s] " (car spec))
@@ -1036,15 +1050,10 @@ available on hover."
   "Insert the Quick actions keybinding menu in two columns."
   (agent-shell-dashboard--insert-heading
    "Quick actions" 'agent-shell-dashboard-heading-actions)
-  (let ((specs '(("c" . "New session")
-                 ("w" . "New worktree session")
-                 ("R" . "Reopen a previous session")
-                 ("f" . "Fork session at point")
-                 ("a" . "Conclusions report")
-                 ("m" . "Set model")
-                 ("r" . "Rename session at point")
-                 ("K" . "Kill session at point")
-                 ("X" . "Close all"))))
+  (let ((specs (mapcar (lambda (binding) (cons (car binding) (nth 2 binding)))
+                       (seq-filter (lambda (binding)
+                                     (memq (nth 3 binding) '(sessions insight)))
+                                   agent-shell-dashboard--bindings))))
     (while specs
       (agent-shell-dashboard--insert-action (pop specs))
       (when specs (agent-shell-dashboard--insert-action (pop specs)))
@@ -1314,7 +1323,7 @@ when omitted, compute widths for this session in the current window."
 The accumulator is built with `list'/`cons' (not a quoted literal): a
 quoted list is a shared constant, and the `setf' below mutates it in
 place, so a literal would accumulate across every call and refresh."
-  (let ((counts (list (cons 'done 0) (cons 'working 0) (cons 'waiting 0)
+  (let ((counts (list (cons 'unread 0) (cons 'working 0) (cons 'waiting 0)
                       (cons 'ready 0) (cons 'killed 0) (cons 'other 0))))
     (dolist (b buffers counts)
       (let ((cat (agent-shell-dashboard--category b)))
@@ -1323,7 +1332,7 @@ place, so a literal would accumulate across every call and refresh."
 (defun agent-shell-dashboard--insert-subtitle (buffers)
   "Insert the heartbeat line summarising BUFFERS."
   (let* ((counts (agent-shell-dashboard--counts buffers))
-         (needy (+ (alist-get 'waiting counts 0) (alist-get 'done counts 0)))
+         (needy (+ (alist-get 'waiting counts 0) (alist-get 'unread counts 0)))
          (live (seq-count (lambda (b) (not (eq (agent-shell-dashboard--category b)
                                                'killed)))
                           buffers)))
@@ -1348,8 +1357,8 @@ place, so a literal would accumulate across every call and refresh."
   (let ((counts (agent-shell-dashboard--counts buffers)))
     (insert "\n")
     (agent-shell-dashboard--insert
-     (format "  ● %d done · ◆ %d busy · ▲ %d waiting · ✓ %d ready"
-             (alist-get 'done counts 0)
+     (format "  ● %d unread · ◆ %d busy · ▲ %d waiting · ✓ %d ready"
+             (alist-get 'unread counts 0)
              (alist-get 'working counts 0)
              (alist-get 'waiting counts 0)
              (alist-get 'ready counts 0))
@@ -1567,41 +1576,25 @@ Pending-restore accumulation does not present content and must not count."
           (agent-shell-dashboard--record-activity))))))
 
 ;; --- activity / unseen tracker ---
-;; Both output and window-state changes use visibility as the seen criterion.
-;; Opening a session is not itself an acknowledgement: the buffer must
-;; actually be displayed, including after a deferred restore.
+;; Output sets reminders; only explicit acknowledgment clears them.
+;; Window notifications keep the dashboard fresh without inspecting sessions.
 
 (defun agent-shell-dashboard--record-activity (&rest _)
-  "Stamp the current agent-shell buffer's activity time; flag unseen if hidden."
-  (let* ((buf (current-buffer))
-         (unseen (agent-shell-dashboard--unseen-p buf)))
-    (when (buffer-live-p buf)
-      (puthash buf (float-time) agent-shell-dashboard--activity)
-      (if (agent-shell-dashboard--visible-p buf)
-          (agent-shell-dashboard--mark-seen buf)
-        (puthash buf t agent-shell-dashboard--unseen))
-      (unless (eq unseen (agent-shell-dashboard--unseen-p buf))
-        (agent-shell-dashboard--schedule-refresh)))))
+  "Stamp the current session's activity and set its unread result reminder."
+  (let ((buffer (current-buffer)))
+    (puthash buffer (float-time) agent-shell-dashboard--activity)
+    (when (agent-shell-dashboard--set-unseen buffer t)
+      (agent-shell-dashboard--schedule-refresh))))
 
-(defun agent-shell-dashboard--track-seen (&optional _frame)
-  "Clear unseen flags for sessions now displayed in visible frames.
-Inspect actual visibility rather than the hook's current buffer.  A
-window-state notification can describe deselection or buffer removal,
-and previews need not change the selected window.  Refresh a visible
-dashboard immediately when any flag changes."
-  (let (changed)
-    (maphash (lambda (buffer _unseen)
-               (when (agent-shell-dashboard--visible-p buffer)
-                 (agent-shell-dashboard--mark-seen buffer)
-                 (setq changed t)))
-             agent-shell-dashboard--unseen)
-    (when-let* ((dashboard (agent-shell-dashboard--get-buffer)))
-      (with-current-buffer dashboard
-        (let ((visible (get-buffer-window dashboard 'visible)))
-          (when visible (agent-shell-dashboard--ensure-check-timer))
-          (when (and visible (or changed (not agent-shell-dashboard--was-visible)))
-            (agent-shell-dashboard-refresh))
-          (setq agent-shell-dashboard--was-visible (not (null visible))))))))
+(defun agent-shell-dashboard--track-dashboard-display (&optional _frame)
+  "Refresh the dashboard when it becomes visible through any buffer switch."
+  (when-let* ((dashboard (agent-shell-dashboard--get-buffer)))
+    (with-current-buffer dashboard
+      (let ((visible (get-buffer-window dashboard 'visible)))
+        (when visible (agent-shell-dashboard--ensure-check-timer))
+        (when (and visible (not agent-shell-dashboard--was-visible))
+          (agent-shell-dashboard-refresh))
+        (setq agent-shell-dashboard--was-visible (not (null visible)))))))
 
 (defun agent-shell-dashboard--forget-buffer ()
   "Drop the current buffer from the tracker hashes (on kill)."
@@ -1610,7 +1603,7 @@ dashboard immediately when any flag changes."
                  (bound-and-true-p agent-shell--state)))
     (agent-shell-unsubscribe :subscription (cdr agent-shell-dashboard--subscription)))
   (setq agent-shell-dashboard--subscription nil)
-  (agent-shell-dashboard--mark-seen (current-buffer))
+  (remhash (current-buffer) agent-shell-dashboard--unseen)
   (remhash (current-buffer) agent-shell-dashboard--activity)
   (remhash (current-buffer) agent-shell-dashboard--session-order)
   (agent-shell-dashboard--schedule-refresh))
@@ -1630,16 +1623,13 @@ file does not stack anything."
     (advice-remove 'agent-shell-manager-refresh #'agent-shell-dashboard--schedule-refresh))
   (advice-add 'agent-shell--on-notification :around #'agent-shell-dashboard--track-notification)
   ;; Remove the old registration when reloading an existing dashboard.
-  (remove-hook 'window-selection-change-functions #'agent-shell-dashboard--track-seen)
-  (add-hook 'window-state-change-functions #'agent-shell-dashboard--track-seen)
+  (remove-hook 'window-selection-change-functions 'agent-shell-dashboard--track-seen)
+  (remove-hook 'window-state-change-functions 'agent-shell-dashboard--track-seen)
+  (add-hook 'window-state-change-functions #'agent-shell-dashboard--track-dashboard-display)
   (add-hook 'agent-shell-mode-hook #'agent-shell-dashboard--register-tracker)
   (dolist (buffer (agent-shell-dashboard--buffers))
     (agent-shell-dashboard--register-session buffer)))
 
-;; agent-shell is a hard `require' at the top, so it is already loaded here;
-;; the `with-eval-after-load' is belt-and-suspenders for lazy load orders.
-(with-eval-after-load 'agent-shell
-  (agent-shell-dashboard--install-hooks))
 (agent-shell-dashboard--install-hooks)
 (agent-shell-dashboard--cancel-refresh-timers)
 (agent-shell-dashboard--ensure-check-timer)
@@ -1653,6 +1643,49 @@ file does not stack anything."
 (defun agent-shell-dashboard--session-at-point ()
   "Return the recent-session plist described by the row at point, or nil."
   (get-text-property (point) 'agent-shell-dashboard-session))
+
+(defun agent-shell-dashboard--reminder-target (buffer)
+  "Return BUFFER or the session at point, rejecting non-session buffers."
+  (let ((target (or buffer (agent-shell-dashboard--buffer-at-point))))
+    (unless (and (buffer-live-p target)
+                 (with-current-buffer target (derived-mode-p 'agent-shell-mode)))
+      (user-error "Point is not on a live session row"))
+    (agent-shell-dashboard--register-session target)
+    target))
+
+;;;###autoload
+(defun agent-shell-dashboard-acknowledge (&optional buffer)
+  "Acknowledge the current result reminder for BUFFER.
+Interactively, use the live session row at point in the dashboard.
+Clear only its unseen flag, preserving any permission or other blocked
+state.  Later output can create a new reminder.  Refresh a visible
+dashboard immediately when the flag changes, even if automatic refresh
+is disabled.  Return non-nil when a reminder was acknowledged."
+  (interactive)
+  (let ((target (agent-shell-dashboard--reminder-target buffer)))
+    (let ((changed (agent-shell-dashboard--set-unseen target nil)))
+      (when changed (agent-shell-dashboard--maybe-refresh))
+      (when (called-interactively-p 'interactive)
+        (message (if changed "Acknowledged output for %s" "No unseen output for %s")
+                 (buffer-name target)))
+      changed)))
+
+;;;###autoload
+(defun agent-shell-dashboard-mark-unread (&optional buffer)
+  "Mark BUFFER's current result unread so it can be reviewed later.
+Interactively, use the live session row at point in the dashboard.
+Opening or previewing the session does not clear the reminder.  Preserve
+its actual running or blocked state, activity time and registration order.
+Refresh a visible dashboard immediately on change, even when automatic
+refresh is disabled.  Return non-nil when a reminder was set."
+  (interactive)
+  (let* ((target (agent-shell-dashboard--reminder-target buffer))
+         (changed (agent-shell-dashboard--set-unseen target t)))
+    (when changed (agent-shell-dashboard--maybe-refresh))
+    (when (called-interactively-p 'interactive)
+      (message (if changed "Marked unread for %s" "Already unread for %s")
+               (buffer-name target)))
+    changed))
 
 (defun agent-shell-dashboard--row-at-point-p (&optional pos)
   "Return non-nil when POS (or point) is on a navigable row.
@@ -1896,10 +1929,10 @@ session appears."
     (agent-shell-dashboard-refresh)))
 
 (defun agent-shell-dashboard-resume-session ()
-  "Reopen a previous (closed) agent-shell session.
-Delegates to `agent-shell-dashboard-resume-session-function'.  Unlike
-`RET' (which opens a live session), this reopens a session that has no
-live buffer.  Refreshes afterwards so the reopened session appears."
+  "Resume a session by id without requiring a dashboard row.
+Delegate to `agent-shell-dashboard-resume-session-function', which prompts
+for an id by default.  To restore a Recent sessions row, use RET, o or C-o.
+Refresh afterwards so the resumed session appears."
   (interactive)
   (agent-shell-dashboard--invoke agent-shell-dashboard-resume-session-function
                                  'agent-shell-dashboard-resume-session-function)
@@ -1911,53 +1944,26 @@ live buffer.  Refreshes afterwards so the reopened session appears."
   (with-help-window "*agent-shell-dashboard help*"
     (princ "agent-shell-dashboard — keybindings\n")
     (princ "===================================\n\n")
-    (princ "Navigation\n")
-    (princ "  n / p         Next / previous session row\n")
-    (princ "  TAB / S-TAB   Next / previous session row\n")
-    (princ "  RET           Open live session / reopen recent session at point\n")
-    (princ "  o             Open session in another window and select it\n")
-    (princ "  C-o           Preview in another window; keep dashboard focus\n\n")
-    (princ "Sessions\n")
-    (princ "  c   New session\n")
-    (princ "  w   New worktree session\n")
-    (princ "  R   Reopen a previous (closed) session\n")
-    (princ "  f   Fork session at point into a new shell\n")
-    (princ "  m   Set model of session at point\n")
-    (princ "  r   Rename session at point\n")
-    (princ "  K   Kill session at point\n")
-    (princ "  X   Close all sessions\n\n")
-    (princ "Insight\n")
-    (princ "  a   Conclusions report (async summary of every session)\n\n")
-    (princ "Misc\n")
-    (princ "  g   Refresh\n")
-    (princ "  q   Quit window\n")
-    (princ "  ?   This help\n")))
+    (dolist (group '((navigation . "Navigation") (sessions . "Sessions")
+                     (insight . "Insight") (misc . "Misc")))
+      (princ (concat (cdr group) "\n"))
+      (dolist (binding agent-shell-dashboard--bindings)
+        (when (eq (nth 3 binding) (car group))
+          (princ (format "  %-12s%s\n" (car binding) (nth 2 binding)))))
+      (princ "\n"))
+    (princ "Result reminders require explicit confirmation; opening does not mark read.\n")
+    (princ "Marking read or unread never answers permission requests.\n")
+    (princ "Use M-x agent-shell-dashboard-resume-session to resume by Session ID.\n")))
 
 ;;;; Mode
 
-(defvar-keymap agent-shell-dashboard-mode-map
-  :doc "Keymap for `agent-shell-dashboard-mode' (Emacs state)."
-  "TAB"       #'agent-shell-dashboard-next-row
-  "<backtab>" #'agent-shell-dashboard-prev-row
-  "RET"       #'agent-shell-dashboard-open
-  "c"         #'agent-shell-dashboard-new-session
-  "w"         #'agent-shell-dashboard-new-worktree
-  "R"         #'agent-shell-dashboard-resume-session
-  "f"         #'agent-shell-dashboard-fork-at-point
-  "a"         #'agent-shell-dashboard-conclusions
-  "m"         #'agent-shell-dashboard-set-model
-  "r"         #'agent-shell-dashboard-rename-at-point
-  "K"         #'agent-shell-dashboard-kill-at-point
-  "X"         #'agent-shell-dashboard-close-all
-  "g"         #'agent-shell-dashboard-refresh
-  "?"         #'agent-shell-dashboard-help
-  "q"         #'quit-window)
+(defvar agent-shell-dashboard-mode-map (make-sparse-keymap)
+  "Keymap for `agent-shell-dashboard-mode' (Emacs state).")
 
 ;; Update existing keymaps too, so reloading enables these keys in open buffers.
-(keymap-set agent-shell-dashboard-mode-map "n" #'agent-shell-dashboard-next-row)
-(keymap-set agent-shell-dashboard-mode-map "p" #'agent-shell-dashboard-prev-row)
-(keymap-set agent-shell-dashboard-mode-map "o" #'agent-shell-dashboard-open-other-window)
-(keymap-set agent-shell-dashboard-mode-map "C-o" #'agent-shell-dashboard-preview)
+(keymap-unset agent-shell-dashboard-mode-map "A" t)
+(dolist (binding agent-shell-dashboard--bindings)
+  (keymap-set agent-shell-dashboard-mode-map (car binding) (cadr binding)))
 
 (define-derived-mode agent-shell-dashboard-mode special-mode "Agent-Dashboard"
   "Major mode for the agent-shell landing page."
@@ -1971,32 +1977,13 @@ live buffer.  Refreshes afterwards so the reopened session appears."
               (lambda (&rest _) (agent-shell-dashboard-refresh)))
   (add-hook 'kill-buffer-hook #'agent-shell-dashboard--cancel-refresh-timers nil t))
 
-;; `define-derived-mode' + `defvar-keymap' only wire Emacs-state bindings.
-;; Doom runs Evil, whose normal state shadows most of these letters, so the
-;; bindings MUST be duplicated into evil normal state explicitly — the single
-;; most common Doom regression for list-style modes.
+;; Evil normal state shadows the ordinary map; install the same bindings there.
 (with-eval-after-load 'evil
   (evil-set-initial-state 'agent-shell-dashboard-mode 'normal)
-  (evil-define-key* 'normal agent-shell-dashboard-mode-map
-    "n"               #'agent-shell-dashboard-next-row
-    "p"               #'agent-shell-dashboard-prev-row
-    (kbd "TAB")       #'agent-shell-dashboard-next-row
-    (kbd "<backtab>") #'agent-shell-dashboard-prev-row
-    (kbd "RET")       #'agent-shell-dashboard-open
-    "o" #'agent-shell-dashboard-open-other-window
-    (kbd "C-o") #'agent-shell-dashboard-preview
-    "c" #'agent-shell-dashboard-new-session
-    "w" #'agent-shell-dashboard-new-worktree
-    "R" #'agent-shell-dashboard-resume-session
-    "f" #'agent-shell-dashboard-fork-at-point
-    "a" #'agent-shell-dashboard-conclusions
-    "m" #'agent-shell-dashboard-set-model
-    "r" #'agent-shell-dashboard-rename-at-point
-    "K" #'agent-shell-dashboard-kill-at-point
-    "X" #'agent-shell-dashboard-close-all
-    "g" #'agent-shell-dashboard-refresh
-    "?" #'agent-shell-dashboard-help
-    "q" #'quit-window))
+  (evil-define-key* 'normal agent-shell-dashboard-mode-map (kbd "A") nil)
+  (dolist (binding agent-shell-dashboard--bindings)
+    (evil-define-key* 'normal agent-shell-dashboard-mode-map
+      (kbd (car binding)) (cadr binding))))
 
 ;;;; Entry point
 
