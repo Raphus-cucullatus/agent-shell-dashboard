@@ -1260,6 +1260,39 @@ model: \"example-model\"
         (should (string-match-p "\\[R\\] Rename" (buffer-string)))
         (should-not (string-match-p "Reopen\\|\\[A\\]" (buffer-string)))))))
 
+(ert-deftest agent-shell-dashboard-test-recent-cursor-survives-refresh ()
+  (agent-shell-dashboard-test--with-sessions
+    (let* ((recent '((:id "recent-a" :name "Recent A" :cwd "/tmp/")
+                     (:id "recent-b" :name "Recent B" :cwd "/tmp/")
+                     (:id "recent-c" :name "Recent C" :cwd "/tmp/")))
+           ;; Discovery parses new plists on each refresh; object identity
+           ;; cannot substitute for the stable session id.
+           (agent-shell-dashboard-recent-sessions-function (lambda () (copy-tree recent)))
+           (other-window (split-window-right)))
+      (set-window-buffer other-window dashboard)
+      (agent-shell-dashboard-refresh)
+      (goto-char (point-min))
+      (search-forward "Recent B")
+      (beginning-of-line)
+      (save-excursion
+        (goto-char (point-min))
+        (search-forward "Recent C")
+        (set-window-point other-window (line-beginning-position)))
+      (with-current-buffer target
+        (agent-shell--emit-event :event 'agent-message-chunk))
+      (agent-shell-dashboard-test--deliver-check)
+      (should (equal (plist-get (agent-shell-dashboard--session-at-point) :id) "recent-b"))
+      (should (equal (plist-get (get-text-property (window-point other-window)
+                                                  'agent-shell-dashboard-session) :id)
+                     "recent-c"))
+      ;; Reordering the history must preserve each window's selected session.
+      (setq recent (reverse recent))
+      (agent-shell-dashboard-refresh)
+      (should (equal (plist-get (agent-shell-dashboard--session-at-point) :id) "recent-b"))
+      (should (equal (plist-get (get-text-property (window-point other-window)
+                                                  'agent-shell-dashboard-session) :id)
+                     "recent-c")))))
+
 (ert-deftest agent-shell-dashboard-test-configurable-action-commands ()
   (agent-shell-dashboard-test--with-sessions
     (let* (renamed

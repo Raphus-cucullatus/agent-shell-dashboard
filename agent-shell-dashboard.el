@@ -1422,16 +1422,31 @@ raw line number."
 
 (defun agent-shell-dashboard--point-snapshot (pos)
   "Return a restore snapshot for buffer position POS.
-Records the session row there (by buffer identity, which survives
-re-sorting) and its line number as a fallback."
-  (list :target (get-text-property (min pos (point-max))
-                                   'agent-shell-dashboard-buffer)
-        :line (line-number-at-pos pos)))
+Record live sessions by buffer identity and recent sessions by session id,
+so both survive re-sorting.  Keep the line number as a fallback."
+  (let ((pos (min pos (point-max))))
+    (list :target (get-text-property pos 'agent-shell-dashboard-buffer)
+          :session-id (plist-get (get-text-property pos 'agent-shell-dashboard-session) :id)
+          :line (line-number-at-pos pos))))
+
+(defun agent-shell-dashboard--goto-recent-row (session-id)
+  "Put point on the recent row with SESSION-ID; return non-nil if found."
+  (when session-id
+    (goto-char (point-min))
+    (let (found)
+      (while (and (not found) (not (eobp)))
+        (if (equal session-id
+                   (plist-get (get-text-property (point) 'agent-shell-dashboard-session) :id))
+            (setq found (point))
+          (forward-line 1)))
+      found)))
 
 (defun agent-shell-dashboard--restore-point (snapshot)
-  "Move point to SNAPSHOT's row (by identity) or its line, and return point."
+  "Move point to SNAPSHOT's buffer or recent-session row, or its saved line."
   (or (when-let* ((target (plist-get snapshot :target)))
         (agent-shell-dashboard--goto-buffer-row target))
+      (when-let* ((session-id (plist-get snapshot :session-id)))
+        (agent-shell-dashboard--goto-recent-row session-id))
       (progn (goto-char (point-min))
              (forward-line (1- (plist-get snapshot :line)))
              (point))))

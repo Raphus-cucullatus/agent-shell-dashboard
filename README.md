@@ -150,6 +150,8 @@ every "at point" action — is highlighted via `hl-line-mode`, with a slim `hbar
 cursor marking exact point. Customize `agent-shell-dashboard-cursor-type`
 (any `cursor-type` value, or `nil` to hide the cursor and rely on the row
 highlight alone).
+Refresh restores live selections by buffer identity and Recent selections by
+session ID while their rows remain present, independently for each window.
 
 ## Dependencies
 
