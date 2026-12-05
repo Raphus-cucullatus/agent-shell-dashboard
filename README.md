@@ -80,6 +80,9 @@ Tune or replace it:
 **Conclusions report** (`a`) reuses the same command: one async job over every
 live session, rendering a buffer of per-session ≤N-word conclusions. Falls back
 to a message when the summarizer CLI isn't available.
+Starting another report supersedes the previous request: older completions or
+failures cannot replace the current report. Failed starts release their process
+and temporary output buffer; unsuccessful exits show a failure message.
 
 ## Install (Doom Emacs)
 

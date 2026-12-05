@@ -760,6 +760,9 @@ refresh, so any expensive work must be cached and asynchronous."
                           (buffer-name (cdr pair))
                           (or (gethash (car pair) table) "—"))))))))
 
+(defvar-local agent-shell-dashboard--conclusions-request nil
+  "Current report request token; only its callback may replace the report.")
+
 (defun agent-shell-dashboard-conclusions-default ()
   "Summarize, in <=N words each, every live session's last-message conclusion.
 Runs one async job via `agent-shell-dashboard-summary-command' over all
@@ -777,42 +780,55 @@ message when the summarizer program is unavailable."
      (t
       (let* ((indexed (seq-map-indexed (lambda (b i) (cons (1+ i) b)) buffers))
              (prompt (agent-shell-dashboard--conclusions-prompt indexed))
-             (out (get-buffer-create "*agent-shell-conclusions*")))
+             (out (get-buffer-create "*agent-shell-conclusions*"))
+             (request (list t)) proc output-buffer)
         (with-current-buffer out
           (special-mode)
+          (setq agent-shell-dashboard--conclusions-request request)
           (let ((inhibit-read-only t))
             (erase-buffer)
             (insert (format "Analyzing %d session(s)…\n" (length buffers)))))
         (display-buffer out)
         (condition-case _err
-            (let ((proc (make-process
-                         :name "agent-shell-dashboard-conclusions"
-                         :buffer (generate-new-buffer " *asd-conclusions*")
-                         :command agent-shell-dashboard-summary-command
-                         :connection-type 'pipe
-                         :noquery t
-                         :sentinel
-                         (lambda (p _event)
-                           (when (memq (process-status p) '(exit signal))
-                             (let ((output (with-current-buffer (process-buffer p)
-                                             (buffer-string))))
-                               (kill-buffer (process-buffer p))
-                               (when (buffer-live-p out)
-                                 (if (string-empty-p (string-trim output))
-                                     (with-current-buffer out
-                                       (let ((inhibit-read-only t))
-                                         (erase-buffer)
-                                         (insert "No output from the summarizer CLI.\n")))
-                                   (agent-shell-dashboard--conclusions-render
-                                    indexed output out)))))))))
+            (progn
+              (setq output-buffer (generate-new-buffer " *asd-conclusions*"))
+              (setq proc (make-process
+                          :name "agent-shell-dashboard-conclusions"
+                          :buffer output-buffer
+                          :command agent-shell-dashboard-summary-command
+                          :connection-type 'pipe
+                          :noquery t
+                          :sentinel
+                          (lambda (p _event)
+                            (when (memq (process-status p) '(exit signal))
+                              (let ((output (when (buffer-live-p output-buffer)
+                                              (with-current-buffer output-buffer
+                                                (buffer-string)))))
+                                (when (buffer-live-p output-buffer) (kill-buffer output-buffer))
+                                (when (buffer-live-p out)
+                                  (with-current-buffer out
+                                    (when (eq agent-shell-dashboard--conclusions-request request)
+                                      (setq agent-shell-dashboard--conclusions-request nil)
+                                      (if (and (zerop (process-exit-status p)) output
+                                               (not (string-empty-p (string-trim output))))
+                                          (agent-shell-dashboard--conclusions-render indexed output out)
+                                        (let ((inhibit-read-only t))
+                                          (erase-buffer)
+                                          (insert (if (zerop (process-exit-status p))
+                                                      "No output from the summarizer CLI.\n"
+                                                    "Summarizer process failed.\n"))))))))))))
               (process-send-string proc prompt)
               (process-send-eof proc))
           (error
            (when (buffer-live-p out)
              (with-current-buffer out
-               (let ((inhibit-read-only t))
-                 (erase-buffer)
-                 (insert "Failed to start the summarizer process.\n")))))))))))
+               (when (eq agent-shell-dashboard--conclusions-request request)
+                 (setq agent-shell-dashboard--conclusions-request nil)
+                 (let ((inhibit-read-only t))
+                   (erase-buffer)
+                   (insert "Failed to start the summarizer process.\n")))))
+           (when (and proc (process-live-p proc)) (delete-process proc))
+           (when (buffer-live-p output-buffer) (kill-buffer output-buffer)))))))))
 
 ;;;; Worktree awareness (generic; mirrors my-ai.el)
 

@@ -1339,6 +1339,101 @@ model: \"example-model\"
   (setq job (plist-put job :test-exit-status (or status 0)))
   (funcall (plist-get job :sentinel) job "finished"))
 
+(defmacro agent-shell-dashboard-test--with-conclusions-jobs (&rest body)
+  "Run BODY with controlled JOBS and an isolated conclusions REPORT."
+  (declare (indent 0) (debug t))
+  `(agent-shell-dashboard-test--with-summary-jobs
+     (let ((report (generate-new-buffer " *conclusions-report-test*"))
+           (create-buffer (symbol-function 'get-buffer-create)))
+       (unwind-protect
+           (save-window-excursion
+             (cl-letf (((symbol-function 'agent-shell-dashboard--buffers) (lambda () (list target)))
+                       ((symbol-function 'get-buffer-create)
+                        (lambda (name &rest args)
+                          (if (equal name "*agent-shell-conclusions*") report
+                            (apply create-buffer name args)))))
+               ,@body))
+         (when (buffer-live-p report) (kill-buffer report))))))
+
+(ert-deftest agent-shell-dashboard-test-conclusions-completion-order ()
+  (dolist (order '(old-first new-first))
+    (agent-shell-dashboard-test--with-conclusions-jobs
+      (agent-shell-dashboard-conclusions-default)
+      (agent-shell-dashboard-conclusions-default)
+      (let ((current (car jobs)) (old (cadr jobs)))
+        (when (eq order 'new-first)
+          (agent-shell-dashboard-test--finish-summary current "1| CURRENT RESULT\n"))
+        (let ((before (with-current-buffer report (buffer-string))))
+          (agent-shell-dashboard-test--finish-summary old "1| STALE RESULT\n")
+          (should (equal before (with-current-buffer report (buffer-string)))))
+        (when (eq order 'old-first)
+          (agent-shell-dashboard-test--finish-summary current "1| CURRENT RESULT\n"))
+        (with-current-buffer report
+          (should (string-match-p "CURRENT RESULT" (buffer-string)))
+          (should-not (string-match-p "STALE RESULT" (buffer-string)))
+          (should-not agent-shell-dashboard--conclusions-request))
+        (should-not (buffer-live-p (plist-get old :buffer)))
+        (should-not (buffer-live-p (plist-get current :buffer)))))))
+
+(ert-deftest agent-shell-dashboard-test-conclusions-start-failure ()
+  (dolist (stage '(create send))
+    (dolist (newer '(nil t))
+      (agent-shell-dashboard-test--with-conclusions-jobs
+        (let ((create (symbol-function 'make-process))
+              (first t) failed-output deleted)
+          (cl-letf (((symbol-function 'make-process)
+                     (lambda (&rest args)
+                       (if (or (not first) (eq stage 'send))
+                           (apply create args)
+                         (setq first nil failed-output (plist-get args :buffer))
+                         (when newer (agent-shell-dashboard-conclusions-default))
+                         (error "Controlled creation failure"))))
+                    ((symbol-function 'process-send-string)
+                     (lambda (job _text)
+                       (when (and first (eq stage 'send))
+                         (setq first nil failed-output (plist-get job :buffer))
+                         (when newer (agent-shell-dashboard-conclusions-default))
+                         (error "Controlled pipe failure"))))
+                    ((symbol-function 'process-live-p)
+                     (lambda (job) (and (memq job jobs) (not (memq job deleted)))))
+                    ((symbol-function 'delete-process)
+                     (lambda (job)
+                       (push job deleted)
+                       (agent-shell-dashboard-test--finish-summary job "1| FAILED RESULT" 1))))
+            (agent-shell-dashboard-conclusions-default))
+          (should-not (buffer-live-p failed-output))
+          (should (= (length deleted) (if (eq stage 'send) 1 0)))
+          (if (not newer)
+              (with-current-buffer report
+                (should (string-match-p "Failed to start" (buffer-string)))
+                (should-not agent-shell-dashboard--conclusions-request))
+            (with-current-buffer report
+              (should (string-match-p "Analyzing" (buffer-string)))
+              (should-not (string-match-p "Failed to start" (buffer-string))))
+            (agent-shell-dashboard-test--finish-summary (car jobs) "1| CURRENT RESULT\n")
+            (with-current-buffer report
+              (should (string-match-p "CURRENT RESULT" (buffer-string)))
+              (should-not agent-shell-dashboard--conclusions-request))))))))
+
+(ert-deftest agent-shell-dashboard-test-conclusions-terminal-cleanup ()
+  (dolist (failure '(exit-status empty killed-output killed-report))
+    (agent-shell-dashboard-test--with-conclusions-jobs
+      (agent-shell-dashboard-conclusions-default)
+      (let ((job (car jobs)))
+        (pcase failure
+          ('killed-output (kill-buffer (plist-get job :buffer)))
+          ('killed-report (kill-buffer report)))
+        (agent-shell-dashboard-test--finish-summary
+         job (if (eq failure 'empty) "" "1| UNUSABLE RESULT\n")
+         (if (eq failure 'exit-status) 1 0))
+        (should-not (buffer-live-p (plist-get job :buffer)))
+        (when (buffer-live-p report)
+          (with-current-buffer report
+            (should-not agent-shell-dashboard--conclusions-request)
+            (should-not (string-match-p "UNUSABLE RESULT" (buffer-string)))
+            (should (string-match-p (if (eq failure 'exit-status) "process failed" "No output")
+                                   (buffer-string)))))))))
+
 (ert-deftest agent-shell-dashboard-test-summary-completion-order ()
   (dolist (order '(old-first new-first same-message))
     (agent-shell-dashboard-test--with-summary-jobs
