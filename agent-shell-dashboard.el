@@ -613,7 +613,8 @@ a plain tail excerpt.  Add e.g. \"--model\" \"haiku\" for a faster model."
 
 (defvar agent-shell-dashboard--summary-inflight
   (make-hash-table :test 'eq :weakness 'key)
-  "Agent-shell BUFFER -> MSG-HASH of an in-flight summary job (dedup guard).")
+  "Agent-shell BUFFER -> request token whose car is the current message hash.
+The token identifies the job allowed to release the guard and cache a result.")
 
 (defun agent-shell-dashboard--summary-placeholder (message)
   "Return a head-of-MESSAGE placeholder shown while a summary is pending."
@@ -626,39 +627,49 @@ a plain tail excerpt.  Add e.g. \"--model\" \"haiku\" for a faster model."
 Stores (MSG-HASH . SUMMARY) in the cache and refreshes the dashboard on
 success.  MSG-HASH tags the request so a result is cached under the
 message it actually describes."
-  (puthash buffer msg-hash agent-shell-dashboard--summary-inflight)
-  (condition-case _err
-      (let* ((tail (let ((len (length text))
-                         (n agent-shell-dashboard-summary-input-chars))
-                     (if (> len n) (substring text (- len n)) text)))
-             (prompt (format (concat "In AT MOST %d words, summarize what this "
-                                     "agent message says or asks. Output only the "
-                                     "summary — no quotes, no preamble, no trailing "
-                                     "period.\n\n%s")
-                             agent-shell-dashboard-summary-word-limit tail))
-             (proc (make-process
-                    :name "agent-shell-dashboard-summary"
-                    :buffer (generate-new-buffer " *asd-summary*")
-                    :command agent-shell-dashboard-summary-command
-                    :connection-type 'pipe
-                    :noquery t
-                    :sentinel
-                    (lambda (p _event)
-                      (when (memq (process-status p) '(exit signal))
-                        (let ((out (with-current-buffer (process-buffer p)
-                                     (string-trim (buffer-string)))))
-                          (kill-buffer (process-buffer p))
-                          (when (buffer-live-p buffer)
-                            (remhash buffer agent-shell-dashboard--summary-inflight)
-                            (unless (string-empty-p out)
-                              (puthash buffer
-                                       (cons msg-hash (car (split-string out "\n" t)))
-                                       agent-shell-dashboard--summary-cache)
-                              (agent-shell-dashboard--maybe-refresh)))))))))
-        (process-send-string proc prompt)
-        (process-send-eof proc))
-    ;; make-process (or the pipe) failed — don't leave the guard stuck.
-    (error (remhash buffer agent-shell-dashboard--summary-inflight))))
+  (let ((request (list msg-hash)) output proc)
+    (puthash buffer request agent-shell-dashboard--summary-inflight)
+    (condition-case _err
+        (let* ((tail (let ((len (length text))
+                           (n agent-shell-dashboard-summary-input-chars))
+                       (if (> len n) (substring text (- len n)) text)))
+               (prompt (format (concat "In AT MOST %d words, summarize what this "
+                                       "agent message says or asks. Output only the "
+                                       "summary — no quotes, no preamble, no trailing "
+                                       "period.\n\n%s")
+                               agent-shell-dashboard-summary-word-limit tail)))
+          (setq output (generate-new-buffer " *asd-summary*"))
+          (setq proc (make-process
+                      :name "agent-shell-dashboard-summary"
+                      :buffer output
+                      :command agent-shell-dashboard-summary-command
+                      :connection-type 'pipe
+                      :noquery t
+                      :sentinel
+                      (lambda (p _event)
+                        (when (memq (process-status p) '(exit signal))
+                          (let ((out (when (buffer-live-p output)
+                                       (with-current-buffer output
+                                         (string-trim (buffer-string))))))
+                            (when (buffer-live-p output) (kill-buffer output))
+                            (when (eq (gethash buffer agent-shell-dashboard--summary-inflight)
+                                      request)
+                              (remhash buffer agent-shell-dashboard--summary-inflight)
+                              (when (and (buffer-live-p buffer) out
+                                         (zerop (process-exit-status p))
+                                         (not (string-empty-p out)))
+                                (puthash buffer
+                                         (cons msg-hash (car (split-string out "\n" t)))
+                                         agent-shell-dashboard--summary-cache)
+                                (agent-shell-dashboard--maybe-refresh))))))))
+          (process-send-string proc prompt)
+          (process-send-eof proc))
+      ;; A failed older request must not release a newer request's guard.
+      (error
+       (when (eq (gethash buffer agent-shell-dashboard--summary-inflight) request)
+         (remhash buffer agent-shell-dashboard--summary-inflight))
+       (when (and proc (process-live-p proc)) (delete-process proc))
+       (when (buffer-live-p output) (kill-buffer output))))))
 
 (defun agent-shell-dashboard-excerpt-summary (buffer message)
   "Default sub-line: a cached <=N-word summary of MESSAGE for BUFFER.
@@ -673,7 +684,7 @@ when `agent-shell-dashboard-summary-command's program is unavailable."
             (cached (gethash buffer agent-shell-dashboard--summary-cache)))
         (if (and cached (eql (car cached) hash))
             (cdr cached)
-          (unless (eql (gethash buffer agent-shell-dashboard--summary-inflight) hash)
+          (unless (eql (car-safe (gethash buffer agent-shell-dashboard--summary-inflight)) hash)
             (agent-shell-dashboard--summarize-async buffer hash message))
           (agent-shell-dashboard--summary-placeholder message))))))
 
