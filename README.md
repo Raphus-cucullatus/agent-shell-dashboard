@@ -149,10 +149,11 @@ accept an optional no-focus argument and return a live buffer without selecting
 it when that argument is non-nil.
 
 Live session rows in Needs you and Sessions also follow the Emacs link
-convention: a quick `mouse-1` click opens the clicked session in another window
-and selects it, just like `o` (subject to `mouse-1-click-follows-link`);
-`<mouse-2>` does the same. Longer clicks and drags only move point. Recent
-sessions rows and Needs you hint/excerpt sub-lines are not mouse targets.
+convention: a quick `mouse-1` click previews the clicked session in another
+window without changing focus, just like `C-o` (subject to
+`mouse-1-click-follows-link`); `<mouse-2>` does the same. Longer clicks and
+drags only move point. Recent sessions rows and Needs you hint/excerpt
+sub-lines are not mouse targets.
 
 Move between session rows with `n` / `p` (or `TAB` / `S-TAB`), skipping headings,
 excerpts, and the Quick actions menu. At the first or last row, point stays

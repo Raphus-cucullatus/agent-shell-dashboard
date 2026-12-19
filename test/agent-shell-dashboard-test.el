@@ -570,7 +570,7 @@ model: \"example-model\"
               (require 'mouse)
               (should (eq (lookup-key agent-shell-dashboard-session-row-mouse-map
                                       [mouse-2])
-                          #'agent-shell-dashboard-mouse-open-other-window))
+                          #'agent-shell-dashboard-mouse-preview))
               ;; Both Needs you and Sessions live rows are one overlay each.
               (let ((rows 0) (pos (point-min)))
                 (while (< pos (point-max))
@@ -600,7 +600,7 @@ model: \"example-model\"
                         (should (overlay-get ov 'evaporate)))
                       (goto-char pos)
                       (should (eq (key-binding [mouse-2])
-                                  #'agent-shell-dashboard-mouse-open-other-window))
+                                  #'agent-shell-dashboard-mouse-preview))
                       ;; The row keymap must not shadow keyboard actions.
                       (should (eq (key-binding (kbd "o"))
                                   #'agent-shell-dashboard-open-other-window))
@@ -654,7 +654,7 @@ model: \"example-model\"
       (kill-buffer a)
       (kill-buffer b))))
 
-(ert-deftest agent-shell-dashboard-test-mouse-open-other-window ()
+(ert-deftest agent-shell-dashboard-test-mouse-preview ()
   (let ((dashboard (generate-new-buffer " *dashboard-mouse-open*"))
         (target (generate-new-buffer " *dashboard-mouse-target*"))
         (dead (generate-new-buffer " *dashboard-mouse-dead*"))
@@ -679,15 +679,17 @@ model: \"example-model\"
                    (pos (text-property-any (point-min) (point-max)
                                            'agent-shell-dashboard-buffer target)))
               ;; Click from a non-selected dashboard window; the clicked
-              ;; window must stay the origin and keep its point.
+              ;; dashboard window becomes selected and keeps its point, while
+              ;; the session previews in another window without taking focus.
               (let ((other (split-window-right)))
                 (set-window-buffer other (get-buffer "*scratch*"))
                 (select-window other)
-                (agent-shell-dashboard-mouse-open-other-window
+                (agent-shell-dashboard-mouse-preview
                  (list 'mouse-2 (list origin pos '(0 . 0) 0)))
                 (should (eq (window-buffer origin) dashboard))
                 (should (= (window-point origin) pos))
-                (should (eq (selected-window) (get-buffer-window target)))
+                (should (eq (selected-window) origin))
+                (should (eq (window-buffer other) target))
                 (should (= (length (window-list)) 2)))))
           ;; An invalid click in a non-selected window must not select it or
           ;; move its point.
@@ -704,7 +706,7 @@ model: \"example-model\"
               (set-window-buffer other dashboard)
               (select-window other)
               (should-error
-               (agent-shell-dashboard-mouse-open-other-window
+               (agent-shell-dashboard-mouse-preview
                 (list 'mouse-2 (list origin bad '(0 . 0) 0)))
                :type 'user-error)
               (should (eq (selected-window) other))
@@ -738,7 +740,7 @@ model: \"example-model\"
                         ('no-position
                          (list 'mouse-2 (list origin nil '(0 . 0) 0))))))
                 (should-error
-                 (agent-shell-dashboard-mouse-open-other-window event)
+                 (agent-shell-dashboard-mouse-preview event)
                  :type 'user-error)
                 (should (eq (selected-window) origin))
                 (should (eq (window-buffer origin) dashboard))

@@ -980,15 +980,15 @@ Use one layout for all BUFFERS in both Sessions and Needs you."
 
 (defvar-keymap agent-shell-dashboard-session-row-mouse-map
   :doc "Mouse map for live session rows.
-`<mouse-2>` opens the clicked session in another window.  The row overlay
-also carries `follow-link' `mouse-face', so a quick `mouse-1' click follows
-it according to `mouse-1-click-follows-link', matching Emacs link
-conventions."
-  "<mouse-2>" #'agent-shell-dashboard-mouse-open-other-window)
+`<mouse-2>` previews the clicked session in another window without
+changing focus.  The row overlay also carries `follow-link' `mouse-face',
+so a quick `mouse-1' click follows it according to
+`mouse-1-click-follows-link', matching Emacs link conventions."
+  "<mouse-2>" #'agent-shell-dashboard-mouse-preview)
 
 (defun agent-shell-dashboard--insert-session-row (buffer &optional widths)
   "Insert a Sessions/Needs-you row for BUFFER using shared column WIDTHS.
-The whole row carries BUFFER for navigation and a mouse map for opening it
+The whole row carries BUFFER for navigation and a mouse map for previewing it
 in another window; complete field values are available on hover."
   (let* ((cat (agent-shell-dashboard--category buffer))
          (widths (or widths (agent-shell-dashboard--session-column-widths (list buffer))))
@@ -1027,8 +1027,8 @@ in another window; complete field values are available on hover."
     ;; property highlights the whole run of adjacent characters with the same
     ;; value, which would merge neighboring rows, while an overlay highlights
     ;; only its own range.  The overlay also carries the mouse map and
-    ;; `follow-link' condition so quick `mouse-1' clicks open the session in
-    ;; another window, like `o'.
+    ;; `follow-link' condition so quick `mouse-1' clicks preview the session
+    ;; in another window, like `C-o'.
     (add-text-properties start (point)
                          (list 'agent-shell-dashboard-buffer buffer))
     (let ((ov (make-overlay start (point))))
@@ -1832,9 +1832,10 @@ PREVIEW leaves focus in the dashboard and requests no-focus restoration."
   (interactive)
   (agent-shell-dashboard--open-session t))
 
-(defun agent-shell-dashboard-mouse-open-other-window (event)
-  "Open the live session row clicked by EVENT in another window and select it.
-This is the mouse equivalent of `agent-shell-dashboard-open-other-window'."
+(defun agent-shell-dashboard-mouse-preview (event)
+  "Preview the live session row clicked by EVENT in another window.
+Keep focus in the dashboard, matching `agent-shell-dashboard-preview'
+\(`C-o')."
   (interactive "e")
   (let* ((posn (event-end event))
          (window (posn-window posn))
@@ -1852,7 +1853,7 @@ This is the mouse equivalent of `agent-shell-dashboard-open-other-window'."
           (user-error "Click was not on a live session row"))))
     (select-window window)
     (goto-char pos)
-    (agent-shell-dashboard--open-session t)))
+    (agent-shell-dashboard--open-session t t)))
 
 (defun agent-shell-dashboard-preview ()
   "Display or restore the session at point in another window without selecting it."
