@@ -541,6 +541,154 @@ model: \"example-model\"
       (kill-buffer live)
       (when (buffer-live-p dead) (kill-buffer dead)))))
 
+(ert-deftest agent-shell-dashboard-test-session-row-mouse-properties ()
+  (let* ((a (generate-new-buffer " *dashboard-mouse-A*"))
+         (b (generate-new-buffer " *dashboard-mouse-B*"))
+         (agent-shell-dashboard-excerpt-function
+          (lambda (_buffer _message) "A short summary")))
+    (unwind-protect
+        (progn
+          (with-current-buffer a (setq default-directory "/tmp/project/"))
+          (with-current-buffer b (setq default-directory "/tmp/project/"))
+          (with-temp-buffer
+            (agent-shell-dashboard-mode)
+            (cl-letf (((symbol-function 'agent-shell-dashboard--category)
+                       (lambda (buffer) (if (eq buffer b) 'unread 'working)))
+                      ((symbol-function 'agent-shell-dashboard--linked-worktree-p)
+                       (lambda (_cwd) nil))
+                      ((symbol-function 'agent-shell--state) (lambda () nil))
+                      ((symbol-function 'agent-shell-get-model-name)
+                       (lambda (_state) "Model"))
+                      ((symbol-function 'agent-shell-get-thought-level-name)
+                       (lambda (_state) "High"))
+                      ((symbol-function 'agent-shell-dashboard--last-agent-message)
+                       (lambda (_buffer) "Would you like to continue?"))
+                      ((symbol-function 'window-body-width) (lambda (&rest _) 120)))
+              (let ((inhibit-read-only t))
+                (agent-shell-dashboard--insert-needs-you (list b a))
+                (agent-shell-dashboard--insert-sessions (list a b)))
+              (should (eq (lookup-key agent-shell-dashboard-session-row-mouse-map
+                                      [mouse-2])
+                          #'agent-shell-dashboard-mouse-open-other-window))
+              (should (eq (lookup-key agent-shell-dashboard-session-row-mouse-map
+                                      [follow-link])
+                          'mouse-face))
+              ;; Both Needs you and Sessions live rows carry the mouse map.
+              (let ((rows 0) (pos (point-min)))
+                (while (< pos (point-max))
+                  (when (get-text-property pos 'agent-shell-dashboard-buffer)
+                    (setq rows (1+ rows))
+                    (should (eq (get-text-property pos 'mouse-face) 'highlight))
+                    (should (eq (get-text-property pos 'keymap)
+                                agent-shell-dashboard-session-row-mouse-map))
+                    (goto-char pos)
+                    (should (eq (key-binding [mouse-2])
+                                #'agent-shell-dashboard-mouse-open-other-window))
+                    (should (eq (key-binding [follow-link]) 'mouse-face))
+                    ;; The row keymap must not shadow keyboard actions.
+                    (should (eq (key-binding (kbd "o"))
+                                #'agent-shell-dashboard-open-other-window))
+                    (should (eq (key-binding (kbd "RET"))
+                                #'agent-shell-dashboard-open)))
+                  (setq pos (next-single-property-change
+                             pos 'agent-shell-dashboard-buffer nil (point-max))))
+                (should (= rows 3))
+                ;; Needs you hint/excerpt sub-lines are not mouse targets.
+                (dolist (text '("ends with a question" "A short summary"))
+                  (goto-char (point-min))
+                  (search-forward text)
+                  (should-not (get-text-property (point) 'keymap))
+                  (should-not (get-text-property (point) 'mouse-face)))
+                ;; Recent session rows stay out of scope.
+                (let ((session '(:id "recent" :cwd "/tmp/project/" :time 0)))
+                  (let ((inhibit-read-only t))
+                    (agent-shell-dashboard--insert-recent-session-row
+                     session '(12 . 12) "Recent"))
+                  (goto-char (text-property-any (point-min) (point-max)
+                                                'agent-shell-dashboard-session session))
+                  (should (get-text-property (point) 'agent-shell-dashboard-session))
+                  (should-not (get-text-property (point) 'keymap))
+                  (should-not (get-text-property (point) 'mouse-face)))))))
+      (kill-buffer a)
+      (kill-buffer b))))
+
+(ert-deftest agent-shell-dashboard-test-mouse-open-other-window ()
+  (let ((dashboard (generate-new-buffer " *dashboard-mouse-open*"))
+        (target (generate-new-buffer " *dashboard-mouse-target*"))
+        (dead (generate-new-buffer " *dashboard-mouse-dead*"))
+        (recent '(:id "recent")))
+    (unwind-protect
+        (progn
+          (with-current-buffer dashboard
+            (agent-shell-dashboard-mode)
+            (let ((inhibit-read-only t))
+              (insert (propertize "Live session row\n"
+                                  'agent-shell-dashboard-buffer target
+                                  'mouse-face 'highlight
+                                  'keymap agent-shell-dashboard-session-row-mouse-map)
+                      "Not a row\n"
+                      (propertize "Dead session row\n"
+                                  'agent-shell-dashboard-buffer dead
+                                  'mouse-face 'highlight
+                                  'keymap agent-shell-dashboard-session-row-mouse-map)
+                      (propertize "Recent session row\n"
+                                  'agent-shell-dashboard-session recent))))
+          (kill-buffer dead)
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer dashboard)
+            (let* ((origin (selected-window))
+                   (pos (text-property-any (point-min) (point-max)
+                                           'agent-shell-dashboard-buffer target)))
+              ;; Click from a non-selected dashboard window; the clicked
+              ;; window must stay the origin and keep its point.
+              (let ((other (split-window-right)))
+                (set-window-buffer other (get-buffer "*scratch*"))
+                (select-window other)
+                (agent-shell-dashboard-mouse-open-other-window
+                 (list 'mouse-2 (list origin pos '(0 . 0) 0)))
+                (should (eq (window-buffer origin) dashboard))
+                (should (= (window-point origin) pos))
+                (should (eq (selected-window) (get-buffer-window target)))
+                (should (= (length (window-list)) 2)))))
+          (dolist (case '(not-row dead recent no-position))
+            (save-window-excursion
+              (delete-other-windows)
+              (switch-to-buffer dashboard)
+              (goto-char (point-min))
+              (let* ((origin (selected-window))
+                     (event
+                      (pcase case
+                        ('not-row
+                         (list 'mouse-2 (list origin
+                                              (save-excursion
+                                                (search-forward "Not a row")
+                                                (match-beginning 0))
+                                              '(0 . 0) 0)))
+                        ('dead
+                         (list 'mouse-2 (list origin
+                                              (text-property-any
+                                               (point-min) (point-max)
+                                               'agent-shell-dashboard-buffer dead)
+                                              '(0 . 0) 0)))
+                        ('recent
+                         (list 'mouse-2 (list origin
+                                              (text-property-any
+                                               (point-min) (point-max)
+                                               'agent-shell-dashboard-session recent)
+                                              '(0 . 0) 0)))
+                        ('no-position
+                         (list 'mouse-2 (list origin nil '(0 . 0) 0))))))
+                (should-error
+                 (agent-shell-dashboard-mouse-open-other-window event)
+                 :type 'user-error)
+                (should (eq (selected-window) origin))
+                (should (eq (window-buffer origin) dashboard))
+                (should (= (length (window-list)) 1))))))
+      (kill-buffer dashboard)
+      (kill-buffer target)
+      (when (buffer-live-p dead) (kill-buffer dead)))))
+
 (ert-deftest agent-shell-dashboard-test-model-columns ()
   (with-temp-buffer
     (let ((state '(:usage ((:context-used . 236000) (:context-size . 451000))))

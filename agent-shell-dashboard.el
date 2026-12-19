@@ -978,10 +978,18 @@ Use one layout for all BUFFERS in both Sessions and Needs you."
      '("Status" "Title" "Project" "Model" "Context" "Thought" "Activity") widths)
     (insert "\n")))
 
+(defvar-keymap agent-shell-dashboard-session-row-mouse-map
+  :doc "Mouse map for live session rows.
+`<mouse-2>` opens the clicked session in another window.  `<follow-link>'
+lets a quick `mouse-1' click follow it according to
+`mouse-1-click-follows-link', matching Emacs list/link conventions."
+  "<mouse-2>" #'agent-shell-dashboard-mouse-open-other-window
+  "<follow-link>" 'mouse-face)
+
 (defun agent-shell-dashboard--insert-session-row (buffer &optional widths)
   "Insert a Sessions/Needs-you row for BUFFER using shared column WIDTHS.
-The whole row carries BUFFER for navigation; complete field values are
-available on hover."
+The whole row carries BUFFER for navigation and a mouse map for opening it
+in another window; complete field values are available on hover."
   (let* ((cat (agent-shell-dashboard--category buffer))
          (widths (or widths (agent-shell-dashboard--session-column-widths (list buffer))))
          (path (agent-shell-dashboard--cwd buffer))
@@ -1013,9 +1021,13 @@ available on hover."
     (insert "\n")
     ;; Whole row carries its buffer object so RET/o/K/m act on it.  Rows are
     ;; distinguished for navigation by this per-row value (a boolean marker
-    ;; would merge adjacent rows into one text-property run).
+    ;; would merge adjacent rows into one text-property run).  mouse-face and
+    ;; the row keymap make a quick mouse-1 click (via follow-link) open the
+    ;; session in another window, like `o'.
     (add-text-properties start (point)
-                         (list 'agent-shell-dashboard-buffer buffer))))
+                         (list 'agent-shell-dashboard-buffer buffer
+                               'mouse-face 'highlight
+                               'keymap agent-shell-dashboard-session-row-mouse-map))))
 
 (defun agent-shell-dashboard--insert-needs-you (buffers &optional widths)
   "Insert the \"Needs you\" section for the needy subset of BUFFERS."
@@ -1809,6 +1821,23 @@ PREVIEW leaves focus in the dashboard and requests no-focus restoration."
   "Open or reopen the session at point in another window and select it."
   (interactive)
   (agent-shell-dashboard--open-session t))
+
+(defun agent-shell-dashboard-mouse-open-other-window (event)
+  "Open the live session row clicked by EVENT in another window and select it.
+This is the mouse equivalent of `agent-shell-dashboard-open-other-window'."
+  (interactive "e")
+  (let* ((posn (event-end event))
+         (window (posn-window posn))
+         (pos (posn-point posn)))
+    (unless (and (window-live-p window)
+                 (integer-or-marker-p pos))
+      (user-error "Click was not on a session row"))
+    (select-window window)
+    (set-buffer (window-buffer window))
+    (goto-char pos)
+    (unless (agent-shell-dashboard--buffer-at-point)
+      (user-error "Click was not on a live session row"))
+    (agent-shell-dashboard--open-session t)))
 
 (defun agent-shell-dashboard-preview ()
   "Display or restore the session at point in another window without selecting it."
