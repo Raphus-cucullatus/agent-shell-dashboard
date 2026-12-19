@@ -567,13 +567,11 @@ model: \"example-model\"
               (let ((inhibit-read-only t))
                 (agent-shell-dashboard--insert-needs-you (list b a))
                 (agent-shell-dashboard--insert-sessions (list a b)))
+              (require 'mouse)
               (should (eq (lookup-key agent-shell-dashboard-session-row-mouse-map
                                       [mouse-2])
                           #'agent-shell-dashboard-mouse-open-other-window))
-              (should (eq (lookup-key agent-shell-dashboard-session-row-mouse-map
-                                      [follow-link])
-                          'mouse-face))
-              ;; Both Needs you and Sessions live rows carry the mouse map.
+              ;; Both Needs you and Sessions live rows are one overlay each.
               (let ((rows 0) (pos (point-min)))
                 (while (< pos (point-max))
                   (when (get-text-property pos 'agent-shell-dashboard-buffer)
@@ -583,22 +581,26 @@ model: \"example-model\"
                            (overlays (cl-remove-if-not
                                       (lambda (ov) (overlay-get ov 'mouse-face))
                                       (overlays-at pos))))
-                      ;; Highlight comes from one per-row overlay, not a
-                      ;; text property: equal adjacent text-property values
-                      ;; would merge all rows into a single highlight run.
+                      ;; The interactive row is an overlay, not text
+                      ;; properties: equal adjacent `mouse-face' text
+                      ;; properties would merge rows into one highlight run.
                       (should-not (get-text-property pos 'mouse-face))
+                      (should-not (get-text-property pos 'keymap))
                       (should (eq (get-char-property pos 'mouse-face) 'highlight))
+                      (should (eq (get-char-property pos 'keymap)
+                                  agent-shell-dashboard-session-row-mouse-map))
+                      (should (eq (get-char-property pos 'follow-link) 'mouse-face))
                       (should (= (length overlays) 1))
                       (let ((ov (car overlays)))
                         (should (eq (overlay-start ov) pos))
                         (should (eq (overlay-end ov) end))
+                        (should (eq (overlay-get ov 'keymap)
+                                    agent-shell-dashboard-session-row-mouse-map))
+                        (should (eq (overlay-get ov 'follow-link) 'mouse-face))
                         (should (overlay-get ov 'evaporate)))
-                      (should (eq (get-text-property pos 'keymap)
-                                  agent-shell-dashboard-session-row-mouse-map))
                       (goto-char pos)
                       (should (eq (key-binding [mouse-2])
                                   #'agent-shell-dashboard-mouse-open-other-window))
-                      (should (eq (key-binding [follow-link]) 'mouse-face))
                       ;; The row keymap must not shadow keyboard actions.
                       (should (eq (key-binding (kbd "o"))
                                   #'agent-shell-dashboard-open-other-window))
@@ -611,13 +613,24 @@ model: \"example-model\"
                                     (lambda (ov) (overlay-get ov 'mouse-face))
                                     (overlays-in (point-min) (point-max))))
                            3))
+                ;; `mouse-on-link-p' sees the overlay's follow-link and
+                ;; mouse-face, so quick mouse-1 clicks follow the row.
+                (save-window-excursion
+                  (delete-other-windows)
+                  (set-window-buffer (selected-window) (current-buffer))
+                  (let* ((row (text-property-any (point-min) (point-max)
+                                                 'agent-shell-dashboard-buffer a))
+                         (posn (list (selected-window) row '(0 . 0) 0 nil row)))
+                    (should (eq (mouse-on-link-p posn) t))))
                 ;; Needs you hint/excerpt sub-lines are not mouse targets.
                 (dolist (text '("ends with a question" "A short summary"))
                   (goto-char (point-min))
                   (search-forward text)
                   (should-not (get-text-property (point) 'keymap))
                   (should-not (get-text-property (point) 'mouse-face))
-                  (should-not (get-char-property (point) 'mouse-face)))
+                  (should-not (get-char-property (point) 'keymap))
+                  (should-not (get-char-property (point) 'mouse-face))
+                  (should-not (get-char-property (point) 'follow-link)))
                 ;; Recent session rows stay out of scope.
                 (let ((session '(:id "recent" :cwd "/tmp/project/" :time 0)))
                   (let ((inhibit-read-only t))
@@ -628,7 +641,9 @@ model: \"example-model\"
                   (should (get-text-property (point) 'agent-shell-dashboard-session))
                   (should-not (get-text-property (point) 'keymap))
                   (should-not (get-text-property (point) 'mouse-face))
-                  (should-not (get-char-property (point) 'mouse-face)))
+                  (should-not (get-char-property (point) 'keymap))
+                  (should-not (get-char-property (point) 'mouse-face))
+                  (should-not (get-char-property (point) 'follow-link)))
                 ;; Full redraws call `erase-buffer'; evaporating overlays
                 ;; must not accumulate across refreshes.
                 (let ((inhibit-read-only t))
@@ -650,14 +665,10 @@ model: \"example-model\"
             (agent-shell-dashboard-mode)
             (let ((inhibit-read-only t))
               (insert (propertize "Live session row\n"
-                                  'agent-shell-dashboard-buffer target
-                                  'mouse-face 'highlight
-                                  'keymap agent-shell-dashboard-session-row-mouse-map)
+                                  'agent-shell-dashboard-buffer target)
                       "Not a row\n"
                       (propertize "Dead session row\n"
-                                  'agent-shell-dashboard-buffer dead
-                                  'mouse-face 'highlight
-                                  'keymap agent-shell-dashboard-session-row-mouse-map)
+                                  'agent-shell-dashboard-buffer dead)
                       (propertize "Recent session row\n"
                                   'agent-shell-dashboard-session recent))))
           (kill-buffer dead)
@@ -678,6 +689,26 @@ model: \"example-model\"
                 (should (= (window-point origin) pos))
                 (should (eq (selected-window) (get-buffer-window target)))
                 (should (= (length (window-list)) 2)))))
+          ;; An invalid click in a non-selected window must not select it or
+          ;; move its point.
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer dashboard)
+            (goto-char (point-min))
+            (let* ((origin (selected-window))
+                   (other (split-window-right))
+                   (bad (save-excursion
+                          (goto-char (point-min))
+                          (search-forward "Not a row")
+                          (match-beginning 0))))
+              (set-window-buffer other dashboard)
+              (select-window other)
+              (should-error
+               (agent-shell-dashboard-mouse-open-other-window
+                (list 'mouse-2 (list origin bad '(0 . 0) 0)))
+               :type 'user-error)
+              (should (eq (selected-window) other))
+              (should (= (window-point origin) (point-min)))))
           (dolist (case '(not-row dead recent no-position))
             (save-window-excursion
               (delete-other-windows)

@@ -980,11 +980,11 @@ Use one layout for all BUFFERS in both Sessions and Needs you."
 
 (defvar-keymap agent-shell-dashboard-session-row-mouse-map
   :doc "Mouse map for live session rows.
-`<mouse-2>` opens the clicked session in another window.  `<follow-link>'
-lets a quick `mouse-1' click follow it according to
-`mouse-1-click-follows-link', matching Emacs list/link conventions."
-  "<mouse-2>" #'agent-shell-dashboard-mouse-open-other-window
-  "<follow-link>" 'mouse-face)
+`<mouse-2>` opens the clicked session in another window.  The row overlay
+also carries `follow-link' `mouse-face', so a quick `mouse-1' click follows
+it according to `mouse-1-click-follows-link', matching Emacs link
+conventions."
+  "<mouse-2>" #'agent-shell-dashboard-mouse-open-other-window)
 
 (defun agent-shell-dashboard--insert-session-row (buffer &optional widths)
   "Insert a Sessions/Needs-you row for BUFFER using shared column WIDTHS.
@@ -1021,17 +1021,20 @@ in another window; complete field values are available on hover."
     (insert "\n")
     ;; Whole row carries its buffer object so RET/o/K/m act on it.  Rows are
     ;; distinguished for navigation by this per-row value (a boolean marker
-    ;; would merge adjacent rows into one text-property run).  The row keymap
-    ;; makes a quick mouse-1 click (via follow-link) open the session in
-    ;; another window, like `o'.  Highlight the hovered row with a per-row
-    ;; overlay: a `mouse-face' text property highlights the entire run of
-    ;; adjacent characters with the same value, which would merge neighboring
-    ;; rows into one highlight.  An overlay highlights only its own range.
+    ;; would merge adjacent rows into one text-property run).  The row's
+    ;; interactive region is a per-row overlay, matching Emacs's button
+    ;; convention (see `outline.el', `wid-edit.el'): a `mouse-face' text
+    ;; property highlights the whole run of adjacent characters with the same
+    ;; value, which would merge neighboring rows, while an overlay highlights
+    ;; only its own range.  The overlay also carries the mouse map and
+    ;; `follow-link' condition so quick `mouse-1' clicks open the session in
+    ;; another window, like `o'.
     (add-text-properties start (point)
-                         (list 'agent-shell-dashboard-buffer buffer
-                               'keymap agent-shell-dashboard-session-row-mouse-map))
+                         (list 'agent-shell-dashboard-buffer buffer))
     (let ((ov (make-overlay start (point))))
       (overlay-put ov 'mouse-face 'highlight)
+      (overlay-put ov 'keymap agent-shell-dashboard-session-row-mouse-map)
+      (overlay-put ov 'follow-link 'mouse-face)
       ;; `erase-buffer' during dashboard redraws shrinks non-evaporating
       ;; overlays instead of deleting them; evaporate keeps them from piling up.
       (overlay-put ov 'evaporate t))))
@@ -1839,11 +1842,16 @@ This is the mouse equivalent of `agent-shell-dashboard-open-other-window'."
     (unless (and (window-live-p window)
                  (integer-or-marker-p pos))
       (user-error "Click was not on a session row"))
+    ;; Validate before selecting the clicked window so an invalid click does
+    ;; not disturb the selected window or its point (cf. the manual's Dired
+    ;; mouse command example).
+    (with-current-buffer (window-buffer window)
+      (save-excursion
+        (goto-char pos)
+        (unless (agent-shell-dashboard--buffer-at-point)
+          (user-error "Click was not on a live session row"))))
     (select-window window)
-    (set-buffer (window-buffer window))
     (goto-char pos)
-    (unless (agent-shell-dashboard--buffer-at-point)
-      (user-error "Click was not on a live session row"))
     (agent-shell-dashboard--open-session t)))
 
 (defun agent-shell-dashboard-preview ()
