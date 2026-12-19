@@ -576,7 +576,8 @@ model: \"example-model\"
                 (while (< pos (point-max))
                   (when (get-text-property pos 'agent-shell-dashboard-buffer)
                     (setq rows (1+ rows))
-                    (let* ((end (next-single-property-change
+                    (let* ((buffer (get-text-property pos 'agent-shell-dashboard-buffer))
+                           (end (next-single-property-change
                                  pos 'agent-shell-dashboard-buffer nil (point-max)))
                            (overlays (cl-remove-if-not
                                       (lambda (ov) (overlay-get ov 'mouse-face))
@@ -593,7 +594,9 @@ model: \"example-model\"
                       (should (= (length overlays) 1))
                       (let ((ov (car overlays)))
                         (should (eq (overlay-start ov) pos))
-                        (should (eq (overlay-end ov) end))
+                        (should (>= (overlay-end ov) end))
+                        (should (eq (overlay-get ov 'agent-shell-dashboard-buffer)
+                                    buffer))
                         (should (eq (overlay-get ov 'keymap)
                                     agent-shell-dashboard-session-row-mouse-map))
                         (should (eq (overlay-get ov 'follow-link) 'mouse-face))
@@ -622,17 +625,42 @@ model: \"example-model\"
                                                  'agent-shell-dashboard-buffer a))
                          (posn (list (selected-window) row '(0 . 0) 0 nil row)))
                     (should (eq (mouse-on-link-p posn) t))))
-                ;; Needs you hint/excerpt sub-lines are not mouse targets.
-                (dolist (text '("ends with a question" "A short summary"))
-                  (goto-char (point-min))
-                  (search-forward text)
-                  (should-not (get-text-property (point) 'keymap))
-                  (should-not (get-text-property (point) 'mouse-face))
-                  (should-not (get-char-property (point) 'keymap))
-                  (should-not (get-char-property (point) 'mouse-face))
-                  (should-not (get-char-property (point) 'follow-link)))
+                ;; Needs you hint/excerpt sub-lines belong to the same block
+                ;; overlay, so hover and clicks cover the whole session block,
+                ;; while row navigation still stops only on the table row.
+                (let ((block-ov
+                       (let ((row (text-property-any (point-min) (point-max)
+                                                     'agent-shell-dashboard-buffer b)))
+                         (car (cl-remove-if-not
+                               (lambda (ov) (overlay-get ov 'mouse-face))
+                               (overlays-at row))))))
+                  (should block-ov)
+                  (dolist (text '("ends with a question" "A short summary"))
+                    (goto-char (point-min))
+                    (search-forward text)
+                    (should-not (agent-shell-dashboard--row-at-point-p
+                                 (line-beginning-position)))
+                    (should-not (get-text-property (point) 'agent-shell-dashboard-buffer))
+                    (should (eq (get-char-property (point) 'mouse-face) 'highlight))
+                    (should (eq (get-char-property (point) 'keymap)
+                                agent-shell-dashboard-session-row-mouse-map))
+                    (should (eq (get-char-property (point) 'follow-link) 'mouse-face))
+                    (should (eq (get-char-property (point)
+                                                   'agent-shell-dashboard-buffer)
+                                b))
+                    (should (eq (car (cl-remove-if-not
+                                      (lambda (ov) (overlay-get ov 'mouse-face))
+                                      (overlays-at (point))))
+                                block-ov))
+                    (save-window-excursion
+                      (delete-other-windows)
+                      (set-window-buffer (selected-window) (current-buffer))
+                      (let ((posn (list (selected-window) (point) '(0 . 0) 0
+                                        nil (point))))
+                        (should (eq (mouse-on-link-p posn) t))))))
                 ;; Recent session rows stay out of scope.
                 (let ((session '(:id "recent" :cwd "/tmp/project/" :time 0)))
+                  (goto-char (point-max))
                   (let ((inhibit-read-only t))
                     (agent-shell-dashboard--insert-recent-session-row
                      session '(12 . 12) "Recent"))

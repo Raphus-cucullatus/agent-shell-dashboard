@@ -989,7 +989,8 @@ so a quick `mouse-1' click follows it according to
 (defun agent-shell-dashboard--insert-session-row (buffer &optional widths)
   "Insert a Sessions/Needs-you row for BUFFER using shared column WIDTHS.
 The whole row carries BUFFER for navigation and a mouse map for previewing it
-in another window; complete field values are available on hover."
+in another window; complete field values are available on hover.  Return the
+row's interactive overlay so callers can extend it over attached sub-lines."
   (let* ((cat (agent-shell-dashboard--category buffer))
          (widths (or widths (agent-shell-dashboard--session-column-widths (list buffer))))
          (path (agent-shell-dashboard--cwd buffer))
@@ -1026,18 +1027,20 @@ in another window; complete field values are available on hover."
     ;; convention (see `outline.el', `wid-edit.el'): a `mouse-face' text
     ;; property highlights the whole run of adjacent characters with the same
     ;; value, which would merge neighboring rows, while an overlay highlights
-    ;; only its own range.  The overlay also carries the mouse map and
-    ;; `follow-link' condition so quick `mouse-1' clicks preview the session
-    ;; in another window, like `C-o'.
+    ;; only its own range.  The overlay also carries the mouse map,
+    ;; `follow-link' condition and buffer identity so clicks anywhere in the
+    ;; row (or an extended block) preview the session like `C-o'.
     (add-text-properties start (point)
                          (list 'agent-shell-dashboard-buffer buffer))
     (let ((ov (make-overlay start (point))))
       (overlay-put ov 'mouse-face 'highlight)
       (overlay-put ov 'keymap agent-shell-dashboard-session-row-mouse-map)
       (overlay-put ov 'follow-link 'mouse-face)
+      (overlay-put ov 'agent-shell-dashboard-buffer buffer)
       ;; `erase-buffer' during dashboard redraws shrinks non-evaporating
       ;; overlays instead of deleting them; evaporate keeps them from piling up.
-      (overlay-put ov 'evaporate t))))
+      (overlay-put ov 'evaporate t)
+      ov)))
 
 (defun agent-shell-dashboard--insert-needs-you (buffers &optional widths)
   "Insert the \"Needs you\" section for the needy subset of BUFFERS."
@@ -1053,21 +1056,25 @@ in another window; complete field values are available on hover."
          "  Nothing waiting on you. \n" 'face 'agent-shell-dashboard-dim)
       (agent-shell-dashboard--insert-session-header widths)
       (dolist (b needy)
-        (agent-shell-dashboard--insert-session-row b widths)
-        (let* ((msg (agent-shell-dashboard--last-agent-message b))
-               (hint (or (agent-shell-dashboard--decision-hint msg)
-                         (and (eq (agent-shell-dashboard--category b) 'waiting)
-                              "permission request")))
-               (excerpt (ignore-errors
-                          (funcall agent-shell-dashboard-excerpt-function b msg))))
-          (when hint
-            (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
-            (agent-shell-dashboard--insert (concat "↳ " hint "\n")
-                                           'face 'agent-shell-dashboard-attention))
-          (when excerpt
-            (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
-            (agent-shell-dashboard--insert (concat "│ " excerpt "\n")
-                                           'face 'agent-shell-dashboard-quote)))))))
+        (let ((ov (agent-shell-dashboard--insert-session-row b widths)))
+          (let* ((msg (agent-shell-dashboard--last-agent-message b))
+                 (hint (or (agent-shell-dashboard--decision-hint msg)
+                           (and (eq (agent-shell-dashboard--category b) 'waiting)
+                                "permission request")))
+                 (excerpt (ignore-errors
+                            (funcall agent-shell-dashboard-excerpt-function b msg))))
+            (when hint
+              (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
+              (agent-shell-dashboard--insert (concat "↳ " hint "\n")
+                                             'face 'agent-shell-dashboard-attention))
+            (when excerpt
+              (insert (agent-shell-dashboard--align-to (+ 4 (car widths))))
+              (agent-shell-dashboard--insert (concat "│ " excerpt "\n")
+                                             'face 'agent-shell-dashboard-quote))
+            ;; The hint/excerpt summary belongs to the same session block:
+            ;; extend the row overlay so hover and mouse clicks cover it as
+            ;; one unit, while keyboard row navigation still stops at the row.
+            (move-overlay ov (overlay-start ov) (point))))))))
 
 (defun agent-shell-dashboard--insert-sessions (buffers &optional widths)
   "Insert the Sessions section listing all BUFFERS."
@@ -1723,8 +1730,8 @@ file does not stack anything."
 ;;;; Navigation & actions
 
 (defun agent-shell-dashboard--buffer-at-point ()
-  "Return the agent-shell buffer described by the row at point, or nil."
-  (get-text-property (point) 'agent-shell-dashboard-buffer))
+  "Return the agent-shell buffer described by the row or block at point, or nil."
+  (get-char-property (point) 'agent-shell-dashboard-buffer))
 
 (defun agent-shell-dashboard--session-at-point ()
   "Return the recent-session plist described by the row at point, or nil."

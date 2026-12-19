@@ -152,8 +152,10 @@ Live session rows in Needs you and Sessions also follow the Emacs link
 convention: a quick `mouse-1` click previews the clicked session in another
 window without changing focus, just like `C-o` (subject to
 `mouse-1-click-follows-link`); `<mouse-2>` does the same. Longer clicks and
-drags only move point. Recent sessions rows and Needs you hint/excerpt
-sub-lines are not mouse targets.
+drags only move point. A Needs you session row and its hint/excerpt summary
+form one mouse target: hovering highlights the whole block and clicking
+anywhere in it previews that session, while keyboard navigation still stops
+only on the table row. Recent sessions rows are not mouse targets.
 
 Move between session rows with `n` / `p` (or `TAB` / `S-TAB`), skipping headings,
 excerpts, and the Quick actions menu. At the first or last row, point stays
