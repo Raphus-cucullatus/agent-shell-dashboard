@@ -1284,6 +1284,20 @@ model: \"example-model\"
                       (and (not pending) (not (null (member type '("agent_thought_chunk" "plan")))))))))
       (map-put! agent-shell--state :pending-restore nil))))
 
+(ert-deftest agent-shell-dashboard-test-session-restored-clears-replay-unseen ()
+  (agent-shell-dashboard-test--with-sessions
+    (with-current-buffer target
+      (remhash target agent-shell-dashboard--unseen)
+      (agent-shell--emit-event :event 'agent-message-chunk)
+      (should (agent-shell-dashboard--unseen-p target))
+      (should (eq (agent-shell-dashboard--category target) 'unread))
+      (agent-shell--emit-event :event 'session-restored)
+      (should-not (agent-shell-dashboard--unseen-p target))
+      (should (eq (agent-shell-dashboard--category target) 'ready))
+      ;; Output arriving after restore settles is a new reminder.
+      (agent-shell--emit-event :event 'agent-message-chunk)
+      (should (agent-shell-dashboard--unseen-p target)))))
+
 (ert-deftest agent-shell-dashboard-test-subscription-reload-restart-and-cleanup ()
   (agent-shell-dashboard-test--with-sessions
     (agent-shell-dashboard--install-hooks)

@@ -1653,6 +1653,10 @@ current state after the callback; queued prompts may already be running."
   (let ((type (map-elt event :event)))
     (when (memq type '(agent-message-chunk tool-call-update error))
       (agent-shell-dashboard--record-activity))
+    ;; Restored history replays through the same content handlers as live
+    ;; output, so drop the reminder it leaves behind once restore settles.
+    (when (eq type 'session-restored)
+      (agent-shell-dashboard--set-unseen (current-buffer) nil))
     (when (memq type '(input-submitted permission-request permission-response
                        turn-complete error init-finished session-restored clean-up))
       (agent-shell-dashboard--schedule-refresh))))
