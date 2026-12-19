@@ -1029,10 +1029,12 @@ row's interactive overlay so callers can extend it over attached sub-lines."
     ;; value, which would merge neighboring rows, while an overlay highlights
     ;; only its own range.  The overlay also carries the mouse map,
     ;; `follow-link' condition and buffer identity so clicks anywhere in the
-    ;; row (or an extended block) preview the session like `C-o'.
+    ;; row (or an extended block) preview the session like `C-o'.  End the
+    ;; overlay before the trailing newline: highlighting a line terminator
+    ;; bleeds the highlight into the first glyphs of the next line.
     (add-text-properties start (point)
                          (list 'agent-shell-dashboard-buffer buffer))
-    (let ((ov (make-overlay start (point))))
+    (let ((ov (make-overlay start (1- (point)))))
       (overlay-put ov 'mouse-face 'highlight)
       (overlay-put ov 'keymap agent-shell-dashboard-session-row-mouse-map)
       (overlay-put ov 'follow-link 'mouse-face)
@@ -1074,7 +1076,9 @@ row's interactive overlay so callers can extend it over attached sub-lines."
             ;; The hint/excerpt summary belongs to the same session block:
             ;; extend the row overlay so hover and mouse clicks cover it as
             ;; one unit, while keyboard row navigation still stops at the row.
-            (move-overlay ov (overlay-start ov) (point))))))))
+            ;; Stop before the block's trailing newline so the highlight does
+            ;; not bleed into the next row or section heading.
+            (move-overlay ov (overlay-start ov) (1- (point)))))))))
 
 (defun agent-shell-dashboard--insert-sessions (buffers &optional widths)
   "Insert the Sessions section listing all BUFFERS."

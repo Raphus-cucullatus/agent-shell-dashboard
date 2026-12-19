@@ -594,7 +594,16 @@ model: \"example-model\"
                       (should (= (length overlays) 1))
                       (let ((ov (car overlays)))
                         (should (eq (overlay-start ov) pos))
-                        (should (>= (overlay-end ov) end))
+                        ;; The overlay covers the visible row text and stops
+                        ;; before its trailing newline (a Needs you block
+                        ;; extends over its summary sub-lines, so its end is
+                        ;; past the table row's own newline).  Covering the
+                        ;; trailing newline would bleed the highlight into the
+                        ;; next line.
+                        (should (>= (overlay-end ov) (1- end)))
+                        (should (eq (char-after (overlay-end ov)) ?\n))
+                        (should-not (get-char-property (overlay-end ov)
+                                                       'mouse-face))
                         (should (eq (overlay-get ov 'agent-shell-dashboard-buffer)
                                     buffer))
                         (should (eq (overlay-get ov 'keymap)
@@ -638,6 +647,7 @@ model: \"example-model\"
                   (dolist (text '("ends with a question" "A short summary"))
                     (goto-char (point-min))
                     (search-forward text)
+                    (backward-char 1)
                     (should-not (agent-shell-dashboard--row-at-point-p
                                  (line-beginning-position)))
                     (should-not (get-text-property (point) 'agent-shell-dashboard-buffer))
@@ -657,7 +667,14 @@ model: \"example-model\"
                       (set-window-buffer (selected-window) (current-buffer))
                       (let ((posn (list (selected-window) (point) '(0 . 0) 0
                                         nil (point))))
-                        (should (eq (mouse-on-link-p posn) t))))))
+                        (should (eq (mouse-on-link-p posn) t)))))
+                  ;; The block overlay stops before its trailing newline so
+                  ;; highlighting cannot bleed into the next row/heading.
+                  (goto-char (point-min))
+                  (search-forward "A short summary")
+                  (should (eq (char-after (point)) ?\n))
+                  (should (= (overlay-end block-ov) (point)))
+                  (should-not (get-char-property (point) 'mouse-face)))
                 ;; Recent session rows stay out of scope.
                 (let ((session '(:id "recent" :cwd "/tmp/project/" :time 0)))
                   (goto-char (point-max))
