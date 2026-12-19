@@ -1021,13 +1021,20 @@ in another window; complete field values are available on hover."
     (insert "\n")
     ;; Whole row carries its buffer object so RET/o/K/m act on it.  Rows are
     ;; distinguished for navigation by this per-row value (a boolean marker
-    ;; would merge adjacent rows into one text-property run).  mouse-face and
-    ;; the row keymap make a quick mouse-1 click (via follow-link) open the
-    ;; session in another window, like `o'.
+    ;; would merge adjacent rows into one text-property run).  The row keymap
+    ;; makes a quick mouse-1 click (via follow-link) open the session in
+    ;; another window, like `o'.  Highlight the hovered row with a per-row
+    ;; overlay: a `mouse-face' text property highlights the entire run of
+    ;; adjacent characters with the same value, which would merge neighboring
+    ;; rows into one highlight.  An overlay highlights only its own range.
     (add-text-properties start (point)
                          (list 'agent-shell-dashboard-buffer buffer
-                               'mouse-face 'highlight
-                               'keymap agent-shell-dashboard-session-row-mouse-map))))
+                               'keymap agent-shell-dashboard-session-row-mouse-map))
+    (let ((ov (make-overlay start (point))))
+      (overlay-put ov 'mouse-face 'highlight)
+      ;; `erase-buffer' during dashboard redraws shrinks non-evaporating
+      ;; overlays instead of deleting them; evaporate keeps them from piling up.
+      (overlay-put ov 'evaporate t))))
 
 (defun agent-shell-dashboard--insert-needs-you (buffers &optional widths)
   "Insert the \"Needs you\" section for the needy subset of BUFFERS."

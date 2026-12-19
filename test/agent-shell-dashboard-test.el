@@ -578,27 +578,46 @@ model: \"example-model\"
                 (while (< pos (point-max))
                   (when (get-text-property pos 'agent-shell-dashboard-buffer)
                     (setq rows (1+ rows))
-                    (should (eq (get-text-property pos 'mouse-face) 'highlight))
-                    (should (eq (get-text-property pos 'keymap)
-                                agent-shell-dashboard-session-row-mouse-map))
-                    (goto-char pos)
-                    (should (eq (key-binding [mouse-2])
-                                #'agent-shell-dashboard-mouse-open-other-window))
-                    (should (eq (key-binding [follow-link]) 'mouse-face))
-                    ;; The row keymap must not shadow keyboard actions.
-                    (should (eq (key-binding (kbd "o"))
-                                #'agent-shell-dashboard-open-other-window))
-                    (should (eq (key-binding (kbd "RET"))
-                                #'agent-shell-dashboard-open)))
+                    (let* ((end (next-single-property-change
+                                 pos 'agent-shell-dashboard-buffer nil (point-max)))
+                           (overlays (cl-remove-if-not
+                                      (lambda (ov) (overlay-get ov 'mouse-face))
+                                      (overlays-at pos))))
+                      ;; Highlight comes from one per-row overlay, not a
+                      ;; text property: equal adjacent text-property values
+                      ;; would merge all rows into a single highlight run.
+                      (should-not (get-text-property pos 'mouse-face))
+                      (should (eq (get-char-property pos 'mouse-face) 'highlight))
+                      (should (= (length overlays) 1))
+                      (let ((ov (car overlays)))
+                        (should (eq (overlay-start ov) pos))
+                        (should (eq (overlay-end ov) end))
+                        (should (overlay-get ov 'evaporate)))
+                      (should (eq (get-text-property pos 'keymap)
+                                  agent-shell-dashboard-session-row-mouse-map))
+                      (goto-char pos)
+                      (should (eq (key-binding [mouse-2])
+                                  #'agent-shell-dashboard-mouse-open-other-window))
+                      (should (eq (key-binding [follow-link]) 'mouse-face))
+                      ;; The row keymap must not shadow keyboard actions.
+                      (should (eq (key-binding (kbd "o"))
+                                  #'agent-shell-dashboard-open-other-window))
+                      (should (eq (key-binding (kbd "RET"))
+                                  #'agent-shell-dashboard-open))))
                   (setq pos (next-single-property-change
                              pos 'agent-shell-dashboard-buffer nil (point-max))))
                 (should (= rows 3))
+                (should (= (length (cl-remove-if-not
+                                    (lambda (ov) (overlay-get ov 'mouse-face))
+                                    (overlays-in (point-min) (point-max))))
+                           3))
                 ;; Needs you hint/excerpt sub-lines are not mouse targets.
                 (dolist (text '("ends with a question" "A short summary"))
                   (goto-char (point-min))
                   (search-forward text)
                   (should-not (get-text-property (point) 'keymap))
-                  (should-not (get-text-property (point) 'mouse-face)))
+                  (should-not (get-text-property (point) 'mouse-face))
+                  (should-not (get-char-property (point) 'mouse-face)))
                 ;; Recent session rows stay out of scope.
                 (let ((session '(:id "recent" :cwd "/tmp/project/" :time 0)))
                   (let ((inhibit-read-only t))
@@ -608,7 +627,15 @@ model: \"example-model\"
                                                 'agent-shell-dashboard-session session))
                   (should (get-text-property (point) 'agent-shell-dashboard-session))
                   (should-not (get-text-property (point) 'keymap))
-                  (should-not (get-text-property (point) 'mouse-face)))))))
+                  (should-not (get-text-property (point) 'mouse-face))
+                  (should-not (get-char-property (point) 'mouse-face)))
+                ;; Full redraws call `erase-buffer'; evaporating overlays
+                ;; must not accumulate across refreshes.
+                (let ((inhibit-read-only t))
+                  (erase-buffer))
+                (should-not (cl-remove-if-not
+                             (lambda (ov) (overlay-get ov 'mouse-face))
+                             (overlays-in (point-min) (point-max))))))))
       (kill-buffer a)
       (kill-buffer b))))
 
