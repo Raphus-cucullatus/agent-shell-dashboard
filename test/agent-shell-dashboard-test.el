@@ -1647,6 +1647,7 @@ model: \"example-model\"
   (declare (indent 0) (debug t))
   `(let ((target (generate-new-buffer " *summary-target*"))
          (agent-shell-dashboard--summary-cache (make-hash-table :test 'eq))
+         (agent-shell-dashboard--summary-failures (make-hash-table :test 'eq))
          (agent-shell-dashboard--summary-inflight (make-hash-table :test 'eq))
          (refreshes 0) jobs)
      (unwind-protect
@@ -1813,7 +1814,11 @@ model: \"example-model\"
           (agent-shell-dashboard-excerpt-summary target "OLD MESSAGE"))
         (should-not (buffer-live-p failed-output))
         (if (not newer)
-            (should-not (gethash target agent-shell-dashboard--summary-inflight))
+            (progn
+              (should-not (gethash target agent-shell-dashboard--summary-inflight))
+              (should (equal (agent-shell-dashboard-excerpt-summary target "OLD MESSAGE")
+                             "OLD MESSAGE"))
+              (should-not jobs))
           (should (= (length jobs) 1))
           (agent-shell-dashboard-excerpt-summary target "NEW MESSAGE")
           (should (= (length jobs) 1))
@@ -1822,7 +1827,7 @@ model: \"example-model\"
                          "CURRENT SUMMARY")))))))
 
 (ert-deftest agent-shell-dashboard-test-summary-terminal-cleanup ()
-  (dolist (failure '(exit-status killed-output killed-target))
+  (dolist (failure '(exit-status empty killed-output killed-target))
     (agent-shell-dashboard-test--with-summary-jobs
       (puthash target '(0 . "PREVIOUS SUMMARY") agent-shell-dashboard--summary-cache)
       (agent-shell-dashboard-excerpt-summary target "NEW MESSAGE")
@@ -1831,12 +1836,26 @@ model: \"example-model\"
           ('killed-output (kill-buffer (plist-get job :buffer)))
           ('killed-target (kill-buffer target)))
         (agent-shell-dashboard-test--finish-summary
-         job "ERROR OUTPUT" (if (eq failure 'exit-status) 1 0))
+         job (if (eq failure 'empty) "" "ERROR OUTPUT")
+         (if (eq failure 'exit-status) 1 0))
         (should-not (gethash target agent-shell-dashboard--summary-inflight))
         (should-not (buffer-live-p (plist-get job :buffer)))
         (should (equal (cdr (gethash target agent-shell-dashboard--summary-cache))
                        "PREVIOUS SUMMARY"))
-        (should (= refreshes 0))))))
+        (if (eq failure 'killed-target)
+            (should (= refreshes 0))
+          (should (= refreshes 1))
+          (should (equal (agent-shell-dashboard-excerpt-summary target "NEW MESSAGE")
+                         "NEW MESSAGE"))
+          (should (= (length jobs) 1))
+          ;; After the cooldown, retry on render while retaining the excerpt.
+          (setcdr (gethash target agent-shell-dashboard--summary-failures) 0)
+          (should (equal (agent-shell-dashboard-excerpt-summary target "NEW MESSAGE")
+                         "NEW MESSAGE"))
+          (should (= (length jobs) 2))
+          (agent-shell-dashboard-test--finish-summary (car jobs) "RECOVERED")
+          (should (equal (agent-shell-dashboard-excerpt-summary target "NEW MESSAGE")
+                         "RECOVERED")))))))
 
 (ert-deftest agent-shell-dashboard-test-acknowledge-busy-does-not-mute-output ()
   (agent-shell-dashboard-test--with-sessions

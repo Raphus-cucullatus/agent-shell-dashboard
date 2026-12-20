@@ -586,9 +586,8 @@ you prefer the raw last-message tail over the default summary."
 ;; agent's last reply, produced by an external CLI (Claude by default) run
 ;; ASYNCHRONOUSLY and cached per buffer.  Rendering never blocks: on a cache
 ;; miss it kicks off one background job and shows a head-of-message
-;; placeholder, then refreshes the dashboard when the summary lands.  When the
-;; summarizer program is not installed, it degrades to the plain tail excerpt,
-;; so the default is safe with zero configuration.
+;; placeholder, then refreshes the dashboard when the job finishes.  If the
+;; summarizer is unavailable or fails, show the plain tail excerpt.
 
 (defcustom agent-shell-dashboard-summary-command
   '("claude" "-p" "--allowed-tools" "")
@@ -611,6 +610,13 @@ a plain tail excerpt.  Add e.g. \"--model\" \"haiku\" for a faster model."
   (make-hash-table :test 'eq :weakness 'key)
   "Cache of agent-shell BUFFER -> (MSG-HASH . SUMMARY).")
 
+(defvar agent-shell-dashboard--summary-failures
+  (make-hash-table :test 'eq :weakness 'key)
+  "Last failed summary per buffer, as (MSG-HASH . RETRY-TIME).")
+
+(defconst agent-shell-dashboard--summary-retry-delay 60
+  "Seconds before a dashboard render may retry a failed summary.")
+
 (defvar agent-shell-dashboard--summary-inflight
   (make-hash-table :test 'eq :weakness 'key)
   "Agent-shell BUFFER -> request token whose car is the current message hash.
@@ -622,11 +628,25 @@ The token identifies the job allowed to release the guard and cache a result.")
          (head (if (> (length clean) 60) (concat (substring clean 0 60) "…") clean)))
     (concat "summarizing… " head)))
 
+(defun agent-shell-dashboard--finish-summary (buffer request summary)
+  "Record SUMMARY, or a failure, if REQUEST still owns BUFFER's job."
+  (when (eq (gethash buffer agent-shell-dashboard--summary-inflight) request)
+    (remhash buffer agent-shell-dashboard--summary-inflight)
+    (when (buffer-live-p buffer)
+      (if summary
+          (progn
+            (remhash buffer agent-shell-dashboard--summary-failures)
+            (puthash buffer (cons (car request) summary)
+                     agent-shell-dashboard--summary-cache))
+        (puthash buffer
+                 (cons (car request)
+                       (+ (float-time) agent-shell-dashboard--summary-retry-delay))
+                 agent-shell-dashboard--summary-failures))
+      t)))
+
 (defun agent-shell-dashboard--summarize-async (buffer msg-hash text)
   "Summarize TEXT for BUFFER via `agent-shell-dashboard-summary-command'.
-Stores (MSG-HASH . SUMMARY) in the cache and refreshes the dashboard on
-success.  MSG-HASH tags the request so a result is cached under the
-message it actually describes."
+MSG-HASH identifies the message for caching results and failures."
   (let ((request (list msg-hash)) output proc)
     (puthash buffer request agent-shell-dashboard--summary-inflight)
     (condition-case _err
@@ -652,22 +672,17 @@ message it actually describes."
                                        (with-current-buffer output
                                          (string-trim (buffer-string))))))
                             (when (buffer-live-p output) (kill-buffer output))
-                            (when (eq (gethash buffer agent-shell-dashboard--summary-inflight)
-                                      request)
-                              (remhash buffer agent-shell-dashboard--summary-inflight)
-                              (when (and (buffer-live-p buffer) out
-                                         (zerop (process-exit-status p))
-                                         (not (string-empty-p out)))
-                                (puthash buffer
-                                         (cons msg-hash (car (split-string out "\n" t)))
-                                         agent-shell-dashboard--summary-cache)
-                                (agent-shell-dashboard--maybe-refresh))))))))
+                            (when (agent-shell-dashboard--finish-summary
+                                   buffer request
+                                   (and (eq (process-status p) 'exit)
+                                        (zerop (process-exit-status p))
+                                        out (car (split-string out "\n" t))))
+                              (agent-shell-dashboard--maybe-refresh)))))))
           (process-send-string proc prompt)
           (process-send-eof proc))
-      ;; A failed older request must not release a newer request's guard.
       (error
-       (when (eq (gethash buffer agent-shell-dashboard--summary-inflight) request)
-         (remhash buffer agent-shell-dashboard--summary-inflight))
+       ;; Release the guard before deleting the process, which can run its sentinel.
+       (agent-shell-dashboard--finish-summary buffer request nil)
        (when (and proc (process-live-p proc)) (delete-process proc))
        (when (buffer-live-p output) (kill-buffer output))))))
 
@@ -675,18 +690,24 @@ message it actually describes."
   "Default sub-line: a cached <=N-word summary of MESSAGE for BUFFER.
 On a cache miss for the current MESSAGE, launch one async summarizer job
 and return a placeholder; the dashboard refreshes when it lands.
-Re-summarizes only when MESSAGE changes.  Falls back to the tail excerpt
-when `agent-shell-dashboard-summary-command's program is unavailable."
+Falls back to the tail excerpt when the summarizer is unavailable or
+fails.  A failed summary is eligible for retry after a delay."
   (when (and message (not (string-empty-p (string-trim message))))
     (if (not (executable-find (car agent-shell-dashboard-summary-command)))
         (agent-shell-dashboard--excerpt message)
       (let ((hash (sxhash-equal message))
-            (cached (gethash buffer agent-shell-dashboard--summary-cache)))
+            (cached (gethash buffer agent-shell-dashboard--summary-cache))
+            (failure (gethash buffer agent-shell-dashboard--summary-failures)))
         (if (and cached (eql (car cached) hash))
             (cdr cached)
-          (unless (eql (car-safe (gethash buffer agent-shell-dashboard--summary-inflight)) hash)
+          (unless (or (and (eql (car-safe failure) hash)
+                           (< (float-time) (cdr failure)))
+                      (eql (car-safe (gethash buffer agent-shell-dashboard--summary-inflight)) hash))
             (agent-shell-dashboard--summarize-async buffer hash message))
-          (agent-shell-dashboard--summary-placeholder message))))))
+          (if (eql (car-safe (gethash buffer agent-shell-dashboard--summary-failures))
+                   hash)
+              (agent-shell-dashboard--excerpt message)
+            (agent-shell-dashboard--summary-placeholder message)))))))
 
 (defcustom agent-shell-dashboard-excerpt-function
   #'agent-shell-dashboard-excerpt-summary
@@ -697,7 +718,7 @@ a one-line string to display verbatim, or nil for no sub-line.
 
 The default, `agent-shell-dashboard-excerpt-summary', shows a short
 async, cached LLM summary of the last reply (falling back to the tail
-when no summarizer CLI is present).  Set this to
+when the summarizer is unavailable or fails).  Set this to
 `agent-shell-dashboard-excerpt-tail' for the raw last-message tail
 instead, or to your own function.  It runs during render on every
 refresh, so any expensive work must be cached and asynchronous."
