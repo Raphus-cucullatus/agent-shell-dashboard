@@ -306,45 +306,43 @@ picker (e.g. one that starts a shell with the `prompt' strategy)."
 
 (defface agent-shell-dashboard-badge-done
   '((((background light)) :foreground "#00663f" :background "#ccf0d8"
-     :box (:line-width (1 . -1) :color "#00663f") :weight bold)
+     :weight bold)
     (t :foreground "#00c06f" :background "#00422a"
-       :box (:line-width (1 . -1) :color "#00c06f") :weight bold))
+       :weight bold))
   "Badge face for ready sessions with an unread result reminder (green).")
 
 (defface agent-shell-dashboard-badge-working
   '((((background light)) :foreground "#884900" :background "#f8e6b8"
-     :box (:line-width (1 . -1) :color "#884900") :weight bold)
+     :weight bold)
     (t :foreground "#fec43f" :background "#4a4000"
-       :box (:line-width (1 . -1) :color "#fec43f") :weight bold))
+       :weight bold))
   "Badge face for in-progress sessions (amber).")
 
 (defface agent-shell-dashboard-badge-waiting
   '((((background light)) :foreground "#a0132f" :background "#ffd4d8"
-     :box (:line-width (1 . -1) :color "#a0132f") :weight bold)
+     :weight bold)
     (t :foreground "#ff7f86" :background "#620f2a"
-       :box (:line-width (1 . -1) :color "#ff7f86") :weight bold))
+       :weight bold))
   "Badge face for sessions awaiting a permission decision (rust).")
 
 (defface agent-shell-dashboard-badge-ready
-  '((((background light)) :foreground "#2f7a52"
-     :box (:line-width (1 . -1) :color "#a8aeb8"))
-    (t :foreground "#88ca9f"
-       :box (:line-width (1 . -1) :color "#61677f")))
+  '((((background light)) :foreground "#2f7a52")
+    (t :foreground "#88ca9f"))
   "Badge face for ready sessions without a result reminder.")
 
 (defface agent-shell-dashboard-badge-killed
   '((((background light)) :foreground "#c00014" :background "#ffd4d8"
-     :box (:line-width (1 . -1) :color "#c00014") :weight bold)
+     :weight bold)
     (t :foreground "#ff5d62" :background "#620f2a"
-       :box (:line-width (1 . -1) :color "#ff5d62") :weight bold))
+       :weight bold))
   "Badge face for killed sessions (dead process).
 Red, matching how `agent-shell-manager' colors its \"Killed\" status.")
 
 (defface agent-shell-dashboard-badge-wt
   '((((background light)) :foreground "#005e8b" :background "#c6e7f5"
-     :box (:line-width (1 . -1) :color "#005e8b") :weight bold)
+     :weight bold)
     (t :foreground "#4ae2f0" :background "#004065"
-       :box (:line-width (1 . -1) :color "#4ae2f0") :weight bold))
+       :weight bold))
   "Badge face for the worktree tag.")
 
 ;;;; Data layer — read agent-shell state
@@ -934,8 +932,8 @@ Account for both character columns and graphical font widths, as
   "Return a propertized status badge for CATEGORY (WORKTREE tag optional).
 Rendered in a monospace family (`agent-shell-dashboard-badge-family',
 falling back to the `fixed-pitch' face) and padded to a fixed character
-width, so every badge is exactly the same size under a proportional prose
-font; a leading and trailing space keep glyph and label off the border."
+width.  Use spaces for padding so the row's mouse face can replace the
+badge face without shifting its text."
   ;; All glyphs are single-width, text-presentation symbols (no emoji): the
   ;; hourglass/warning emoji render double-width and colored, which made
   ;; badges different sizes.  These are uniform.
@@ -953,7 +951,7 @@ font; a leading and trailing space keep glyph and label off the border."
          (base (propertize (format " %s %-8s" (nth 0 spec) (nth 1 spec))
                            'face (list (nth 2 spec) mono))))
     (if worktree
-        (concat (propertize "[WT]" 'face (list 'agent-shell-dashboard-badge-wt mono))
+        (concat (propertize " [WT] " 'face (list 'agent-shell-dashboard-badge-wt mono))
                 " " base)
       base)))
 
@@ -972,7 +970,7 @@ Use one layout for all BUFFERS in both Sessions and Needs you."
                               (ceiling (/ (float (agent-shell-dashboard--pixel-width badge))
                                           (default-font-width)))
                             (string-width badge))))
-        ;; Include space for badge borders and optional [WT], preserving its font.
+        ;; Leave a gap after the padded badge and any worktree tag.
         (setq status (max status (1+ badge-width))
               project (max project (string-width (agent-shell-dashboard--project-name cwd)))
               model (max model (string-width (car (agent-shell-dashboard--model-columns buffer)))))))
@@ -2219,22 +2217,21 @@ the reset path."
                         (agent-shell-dashboard-quote :foreground ,fg-dim :slant italic)
                         (agent-shell-dashboard-badge-done
                          :foreground ,green-cooler :background ,bg-green-subtle
-                         :box (:line-width (1 . -1) :color ,green-cooler) :weight bold)
+                         :weight bold)
                         (agent-shell-dashboard-badge-working
                          :foreground ,yellow-warmer :background ,bg-yellow-subtle
-                         :box (:line-width (1 . -1) :color ,yellow-warmer) :weight bold)
+                         :weight bold)
                         (agent-shell-dashboard-badge-waiting
                          :foreground ,red-warmer :background ,bg-red-subtle
-                         :box (:line-width (1 . -1) :color ,red-warmer) :weight bold)
+                         :weight bold)
                         (agent-shell-dashboard-badge-ready
-                         :foreground ,green-faint
-                         :box (:line-width (1 . -1) :color ,border))
+                         :foreground ,green-faint)
                         (agent-shell-dashboard-badge-killed
                          :foreground ,red :background ,bg-red-subtle
-                         :box (:line-width (1 . -1) :color ,red) :weight bold)
+                         :weight bold)
                         (agent-shell-dashboard-badge-wt
                          :foreground ,cyan-cooler :background ,bg-cyan-subtle
-                         :box (:line-width (1 . -1) :color ,cyan-cooler) :weight bold)))
+                         :weight bold)))
             (face-spec-set (car fs) `((t ,@(cdr fs))))))
        t))))
 
